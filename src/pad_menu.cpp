@@ -108,6 +108,7 @@ struct State {
     const vise_host_api_v1* host = nullptr;
     bool on = true, gate_on_foot = true, vise_pages = true;
     bool latched = false, toggle_req = false;  // 2026-12-11 menu-cleanup: the static skate menu is up / asked for
+    bool hold_lb = false;  // 2026-12-11 menu-hold-lb: opened with LB held -> it closes when LB is released
     bool start_left = true;  // 2026-12-09 cardstyle2: ini pad_menu_start_dpad=left (default) | right (old map)
     ULONGLONG a_rep_next = 0;  // 2026-12-09 cardstyle2: A held on a Card position move row repeats
     // input
@@ -609,9 +610,9 @@ TickOut tick(const TickIn& in) {
     s.masked &= b;  // a masked button is Skate's again once released (even after LB went up)
     s.last_riding = in.riding;
     const bool lb = (b & kXLShoulder) != 0;
-    // 2026-12-11 menu-cleanup: the static skate menu (stays up without LB). Opens when the player is free or the board
-    // is out; closes on the chord again, B on the first list, a pick that leaves (teleport, editors), pause, a blocked
-    // player, or when the overlay can't draw.
+    // 2026-12-11 menu-cleanup: the static skate menu. Opens when the player is free or the board is out; closes on the
+    // chord again, B on the first list, a pick that leaves (teleport, editors), pause, a blocked player, or when the
+    // overlay can't draw. 2026-12-11 (user) menu-hold-lb: and when LB is released (it only stays up while LB is held).
     const bool toggle = s.toggle_req;
     s.toggle_req = false;
     const bool menu_ok = s.on && overlay_ok() && !in.list_menu_open && !in.paused &&
@@ -624,9 +625,12 @@ TickOut tick(const TickIn& in) {
         s.latched = true;
         s.page = kHome;
         s.rep_bit = 0;
-        logf(VISE_LOG_INFO, "skate menu: opened (%s)", in.riding ? "riding" : "on foot");
+        s.hold_lb = lb;  // the VISE Menu row opens it without LB: that one stays up until B / the chord
+        logf(VISE_LOG_INFO, "skate menu: opened (%s%s)", in.riding ? "riding" : "on foot", s.hold_lb ? ", while LB is held" : "");
     } else if (s.latched && !menu_ok) {
         close_menu("paused / player not free / overlay off");
+    } else if (s.latched && s.hold_lb && !lb) {
+        close_menu("LB released");
     }
     // 2026-12-09 cardstyle2: board out (skating / activating / bail handoff) too; on foot only without wheel mode (the
     // wheel slot is not a card)

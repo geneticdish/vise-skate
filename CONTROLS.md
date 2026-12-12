@@ -77,7 +77,7 @@ The list needs the game in **borderless or windowed** mode. In exclusive fullscr
 
 ## The skate menu
 
-**LB** + **D-pad right** opens the skate menu. It stays open: you can let go of LB. It works on foot and while riding.
+**LB** + **D-pad right** opens the skate menu. It stays open only while you hold **LB**: let go of LB and it closes, on any list. It works on foot and while riding.
 It is a list about half the screen wide, to the right of the minimap.
 
 | Press | Does |
@@ -85,11 +85,11 @@ It is a list about half the screen wide, to the right of the minimap.
 | **D-pad up / down** | Move through the list (hold to scroll) |
 | **A** | Open / choose / toggle the highlighted row |
 | **B** | Back one list. On the first list: close the menu |
-| **LB** + **D-pad right** again | Close the menu |
+| **LB** + **D-pad right** again | Close the menu (or just let go of **LB**) |
 
 While the menu is open your D-pad and face buttons go to the menu, not to the skater. On foot, the game's own
 controls pause while it is open. It also closes when you pause, and after a pick that takes you somewhere (teleport,
-park editor, free camera).
+park editor, free camera). The menu opened from VISE Menu (no LB held) stays open until **B** or the chord.
 
 | List | What it is for | Buttons |
 |---|---|---|
@@ -112,7 +112,7 @@ shapes, skating pose, use baked cells) and **Logs and tools** (perf profile, run
 world stats, character report, rail logs, test board). You can ignore all of these for normal riding.
 
 In exclusive fullscreen the menu can't draw; **LB** + **D-pad right** then opens the game's own small list menu instead
-(Board, Teleport: skate park, Ramps, Mark aimed object, Start skating).
+(Board, Teleport: skate park, Ramps, Mark aimed object, Start skating). It closes when you let go of **LB**, like the card.
 
 ## Riding
 

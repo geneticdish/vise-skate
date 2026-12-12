@@ -83,7 +83,7 @@ constexpr uint32_t kMenuCancel = joaat("INPUT_GAME_MENU_CANCEL");
 static_assert(kMenuUp == 0x911CB09Eu && kMenuDown == 0x4403F97Fu, "brain ui README hashes");
 static_assert(kMenuAccept == 0x43DBF61Fu && kMenuCancel == 0x308588E6u, "brain ui README hashes");
 
-constexpr uint16_t kXStart = 0x0010;
+constexpr uint16_t kXStart = 0x0010, kXLShoulder = 0x0100;
 
 // Labels lent to our rows while the list is open (list_menu_helpers.luau LABEL_POOL: rarely shown by the game).
 constexpr const char* kLabelPool[] = {"INTERACT_DEFUSE",  "INTERACT_THREATEN", "INTERACT_INTIMIDATE", "INTERACT_LOOT",
@@ -137,7 +137,7 @@ struct State {
     enum class List { main, groups, boards, teleport, ramps, ramp_models } list = List::main,
                                                                            reopen = List::main;  // 2026-12-09 ramps: +2
     char ramp_rows[2][64] = {};  // 2026-12-09 ramps: "Model: ..." and "Clear all (n)"
-    bool reopen_pending = false, skating_at_open = false;
+    bool reopen_pending = false, skating_at_open = false, hold_lb = false;
     int reopen_hl = 0;
     int group = 0;
     int row_model[kMaxRows] = {};
@@ -631,6 +631,7 @@ Pick menu_tick(const SvPad& pad, bool can_open, bool skating) {
             return Pick::none;
         }
         hint_clear("menu opens");
+        s.hold_lb = (b & kXLShoulder) != 0;  // 2026-12-11 (user): opened with LB held -> closes when LB is released
         open_menu(skating, State::List::main, 0);
         return Pick::none;
     }
@@ -641,6 +642,10 @@ Pick menu_tick(const SvPad& pad, bool can_open, bool skating) {
     }
     if (chord_edge) {
         menu_close("the chord again");
+        return Pick::close;
+    }
+    if (s.hold_lb && !(b & kXLShoulder)) {
+        menu_close("LB released");
         return Pick::close;
     }
     if ((b & kXStart) && !(pb & kXStart)) {
