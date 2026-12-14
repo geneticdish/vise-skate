@@ -39,6 +39,7 @@ void init(const vise_host_api_v1* host, const std::wstring& ini_path);
 
 struct LegendIn {
     uint16_t buttons = 0;        // raw pad (XInput layout)
+    bool sonyKeys=false, replayReady=false, flightReady=false;
     bool riding = false;         // skate state ACTIVE
     bool on_foot_ok = false;     // not skating and the player is free (only computed when needs_state())
     bool menu_open = false;      // skate list menu open / holding the pad
@@ -64,6 +65,7 @@ struct LegendIn {
     // d-pad left reads left_text ("Next page: ..."). List pages: a title row, the page's rows (sel = selection band,
     // check = on / off box, -1 none), a hint row, then d-pad right / left.
     struct CardRow {
+        int8_t replay_button = 0;
         char text[48] = {};
         int8_t check = -1;
         bool dim = false;
@@ -75,6 +77,8 @@ struct LegendIn {
     // 2026-12-11 menu-cleanup: no page tabs / next-page text any more. sticky = the static skate menu (LB + d-pad right): the
     // list card is drawn without LB (on foot too) until pad_menu closes it.
     struct Card {
+        float playhead=-1, marks[32]{};
+        int markCount=0;
         bool on = false;
         bool list = false;
         bool sticky = false;
@@ -110,6 +114,7 @@ struct LegendIn {
         bool dim = false;
     };
     struct Editor {
+        bool keyboard=false, sony=false, ground=false, tools=false;
         EdRow items[16]{};
         int nitems = 0, sel = -1;
         char tabs[8][16] = {};

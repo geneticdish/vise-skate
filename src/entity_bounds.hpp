@@ -63,6 +63,7 @@ struct Model {
 };
 
 struct Cfg {
+    int scan_ms = 12;
     bool on = true;               // bnd_on
     int tri_budget = 9000;        // bnd_tri_budget: exact template triangles per send (nearest first)
     bool props = true;            // bnd_props
@@ -120,7 +121,7 @@ struct Obj {
 };
 // count_out (2026-12-14): the native's entity count (-1: failed). At its cap (256) most items come back unusable
 // [game: vise.log 2026-12-14 :32886 / :37114, 16 of 256 became bodies], so a capped scan is not a reliable finder.
-bool scan_objects(const vise::Vec3& at, float radius, int max, std::vector<Obj>& out, int* count_out = nullptr);
+bool scan_objects(const vise::Vec3& at, float radius, int max, std::vector<Obj>& out, int* count_out = nullptr, bool* cut = nullptr);
 // 2026-12-14 bridge sites: the bounds cache folder (bridges.tsv, bridge_poses.tsv live there)
 const std::wstring& dir();
 

@@ -48,7 +48,7 @@ struct State {
     std::vector<bool> menu_family;       // parallel to set: INPUT_GAME_MENU_* / INPUT_FRONTEND_* (0.5.0)
     std::vector<bool> look_family;       // parallel to set: INPUT_LOOK_* (2026-12-10 gun aim: GTA's camera turns)
     bool look_passthrough = false;
-    std::vector<uint32_t> phone_set;     // 2026-12-09: INPUT_CELLPHONE_* (not CANCEL) + INPUT_PHONE, for the grace after stop
+    std::vector<uint32_t> phone_set;     // Phone launch shortcuts only
     std::vector<uint32_t> wheel_set;     // 2026-12-09 cardstyle2: the wheels (weapon / item / character / emote / radial)
     bool wheel_logged = false;
     bool menu_passthrough = false;
@@ -153,6 +153,8 @@ bool table_matches(const char*& why) {
 
 void add(uint32_t h, const std::string& name) {
     State& s = S();
+    if(h==joaat("INPUT_CELLPHONE_CANCEL") || h==joaat("INPUT_FRONTEND_CANCEL") ||
+       h==joaat("INPUT_GAME_MENU_CANCEL"))return;
     if (std::find(s.set.begin(), s.set.end(), h) != s.set.end()) return;
     s.set.push_back(h);
     s.set_names.push_back(name);
@@ -195,12 +197,10 @@ void init(const vise_host_api_v1* host, const std::wstring& ini) {
     std::string keep_s = ini_str(ini, L"controls_keep", L"");
     if (keep_s.empty()) keep_s = kDefaultKeep;
     const std::vector<std::string> keep = split(keep_s);
-    {  // 2026-12-09 phone actions (the grace after a stop: d-pad up may still be held)
-        for (const ActionId& a : kActionTable)
-            if (a.name && std::strncmp(a.name, "INPUT_CELLPHONE_", 16) == 0 && std::strcmp(a.name, "INPUT_CELLPHONE_CANCEL") != 0)
-                s.phone_set.push_back(a.hash);
-        s.phone_set.push_back(joaat("INPUT_PHONE"));
-    }
+    // Only the open shortcut and Up aliases. Never mask Back or Cancel.
+    s.phone_set={joaat("INPUT_PHONE"),joaat("INPUT_SCRIPT_PAD_UP"),
+                 joaat("INPUT_FRONTEND_UP"),joaat("INPUT_FRONTEND_NAV_UP"),
+                 joaat("INPUT_GAME_MENU_UP"),joaat("INPUT_GAME_MENU_UP_ALT")};
     {  // 2026-12-09 cardstyle2: every action whose name has WHEEL, QUICK_SELECT or RADIAL_MENU, + next / prev weapon
         std::string names;
         for (const ActionId& a : kActionTable) {
@@ -259,17 +259,30 @@ void init(const vise_host_api_v1* host, const std::wstring& ini) {
     log_set();
 }
 
-// 2026-12-09: only the phone actions (tick; after skating stops, while d-pad up may still be held).
+// Neutralize the next frame before the physical marker press. GTA's
+// frontend actions and the gameplay phone shortcut use different groups.
+void phone_value(uint32_t action,float value,int group){
+    vise::NativeCall c;
+    c.push_i32(group);c.push_u32(action);c.push_f32(value);
+    vise::Host(S().host).invoke_native(0x045C4FA1175DA798ull,c);
+}
+void cancel_phone() {
+    if (!S().host) return;
+    for(int group : {kPad0,2}) phone_value(joaat("INPUT_CELLPHONE_CANCEL"),1.f,group);
+}
 void suppress_phone() {
     State& s = S();
     if (!s.enabled || !s.host) return;
     vise::Host h(s.host);
     for (uint32_t a : s.phone_set) {
-        vise::NativeCall c;
-        c.push_i32(kPad0);
-        c.push_u32(a);
-        c.push_bool(true);
-        h.invoke_native(DISABLE_CONTROL_ACTION, c);
+        for(int group : {kPad0,1,2}){
+            phone_value(a,0.f,group);
+            vise::NativeCall c;
+            c.push_i32(group);
+            c.push_u32(a);
+            c.push_bool(true);
+            h.invoke_native(DISABLE_CONTROL_ACTION, c);
+        }
     }
 }
 

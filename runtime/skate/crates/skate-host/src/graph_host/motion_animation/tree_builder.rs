@@ -1,3 +1,4 @@
+// Modified for vise-skate: configurable ride physics and animation timing.
 //! Stock authored tree construction; runtime selection remains in the tree.
 use super::*;
 
@@ -18,7 +19,7 @@ pub(super) fn build(
             clip: PlaybackClip::new(
                 f32::from_bits(source.frames_bits),
                 f32::from_bits(source.fps_bits),
-                f32::from_bits(source.base_speed_bits),
+                f32::from_bits(source.base_speed_bits) * crate::ride_tuning::clip_rate(parents),
                 source.flags_word,
                 source
                     .attributes

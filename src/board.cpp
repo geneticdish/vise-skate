@@ -330,8 +330,11 @@ struct State {
     bool engine_checked = false, engine_ok = false;
     int32_t cached_slot = -1;
     // token scan cursor (batched across ticks)
-    uintptr_t scan_prog = 0, scan_tab = 0;
-    uint32_t scan_range = 0, scan_next = 0, token = 0;
+    struct ObjectLookup {
+        uintptr_t prog=0, tab=0;
+        uint32_t count=0, range=0, next=0, index=0;
+    } lookups[16]{};
+    unsigned nextLookup=0;
     // menu
     std::atomic<bool> menu_req{false};
     char label[96] = "Board: none";
@@ -536,28 +539,45 @@ uint32_t object_token(int32_t& slot, const char*& why) {
     uintptr_t tab = 0;
     uint32_t count = 0;
     if (!rd(prog + 0x148u, tab) || !rd(prog + 0x144u, count) || count == 0 || count > 64) return why = "no_tls_prog", 0;
-    if (s.scan_prog != prog || s.scan_tab != tab) {
-        s.scan_prog = prog, s.scan_tab = tab, s.scan_range = 0, s.scan_next = 0, s.token = 0;
+    // VISE can alternate script programs each tick. Keep independent cursors so
+    // the next visit continues instead of restarting the first batch forever.
+    State::ObjectLookup* entry=nullptr;
+    for(auto& item:s.lookups){
+        if(item.prog==prog && item.tab==tab && item.count==count){entry=&item;break;}
     }
-    if (s.token) {  // still the same record?
-        return s.token;
+    if(!entry){
+        entry=&s.lookups[s.nextLookup++ % 16];
+        *entry={prog,tab,count};
     }
+    auto& cur=*entry;
     constexpr uint32_t kStride = 136, kBatch = 64;
     static uint8_t buf[kBatch * kStride];
+    // Program-specific type indices seen in existing game logs are hints only.
+    // Confirm against the current type table before every use, including cache hits.
+    struct Row { uintptr_t mod; uint64_t reserved; uint32_t base,end; };
+    for(uint32_t row=0; row<count; ++row){
+        Row e{};
+        if(!rd(tab+row*sizeof(Row),e) || e.mod<0x10000u || e.end<=e.base || e.end-e.base>200000u)continue;
+        for(uint32_t idx:{cur.index,3661u,30751u}){
+            if(!idx || idx<e.base || idx>=e.end)continue;
+            uintptr_t recs=0;
+            uint64_t type=0;
+            if(rd(e.mod+0x30u,recs) && recs>=0x10000u &&
+               rd(recs+static_cast<uintptr_t>(idx-e.base)*kStride+0x10u,type) && type==kObjectTaskType)
+                return cur.index=idx;
+        }
+    }
+    cur.index=0;
     uint32_t batches = 0;
-    for (; s.scan_range < count; ++s.scan_range, s.scan_next = 0) {
-        struct Row {
-            uintptr_t mod;
-            uint64_t reserved;
-            uint32_t base, end;
-        } e{};
+    for (; cur.range < count; ++cur.range, cur.next = 0) {
+        Row e{};
         uintptr_t recs = 0;
-        if (!rd(tab + s.scan_range * sizeof(Row), e) || e.mod < 0x10000u || e.end <= e.base ||
+        if (!rd(tab + cur.range * sizeof(Row), e) || e.mod < 0x10000u || e.end <= e.base ||
             e.end - e.base > 200000u || !rd(e.mod + 0x30u, recs) || recs < 0x10000u)
             continue;
-        for (uint32_t t = std::max(s.scan_next, e.base); t < e.end; t += kBatch) {
+        for (uint32_t t = std::max(cur.next, e.base); t < e.end; t += kBatch) {
             if (batches++ >= 24) {
-                s.scan_next = t;
+                cur.next = t;
                 return why = "no_task_token(scanning)", 0;
             }
             const uint32_t n = std::min(kBatch, e.end - t);
@@ -565,11 +585,11 @@ uint32_t object_token(int32_t& slot, const char*& why) {
             for (uint32_t i = 0; i < n; ++i) {
                 uint64_t h = 0;
                 std::memcpy(&h, buf + static_cast<size_t>(i) * kStride + 0x10u, 8);
-                if (h == kObjectTaskType) return s.token = t + i;
+                if (h == kObjectTaskType) return cur.index = t + i;
             }
         }
     }
-    s.scan_range = 0, s.scan_next = 0;
+    cur.range = 0, cur.next = 0;
     return why = "no_task_token(absent)", 0;
 }
 

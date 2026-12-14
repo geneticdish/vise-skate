@@ -28,7 +28,8 @@ struct Entry {
     std::string model;
     float x = 0, y = 0, z = 0;
     float heading_deg = 0;
-    float pitch_deg = 0, roll_deg = 0;  // 2026-12-09 forge2 (optional keys)
+    float pitch_deg = 0, roll_deg = 0;
+    float scale = 1.0f;  // 2026-12-09 forge2 (optional keys)
 };
 
 struct File {
@@ -47,6 +48,10 @@ inline std::string to_json(const File& f) {
         std::snprintf(b, sizeof(b), "%s\n    {\"model\": \"%s\", \"x\": %.4f, \"y\": %.4f, \"z\": %.4f, \"heading_deg\": %.3f",
                       i ? "," : "", e.model.c_str(), e.x, e.y, e.z, e.heading_deg);
         out += b;
+        if (e.scale != 1.0f) {
+            std::snprintf(b, sizeof(b), ", \"scale\": %.3f", e.scale);
+            out += b;
+        }
         if (e.pitch_deg != 0.0f || e.roll_deg != 0.0f) {  // 2026-12-09 forge2
             std::snprintf(b, sizeof(b), ", \"pitch_deg\": %.3f, \"roll_deg\": %.3f", e.pitch_deg, e.roll_deg);
             out += b;
@@ -76,6 +81,8 @@ inline bool from_json(const std::string& text, File& f, std::string& err, int& s
             e.y = static_cast<float>(r.num_or("y", NAN));
             e.z = static_cast<float>(r.num_or("z", NAN));
             e.heading_deg = static_cast<float>(r.num_or("heading_deg", 0.0));
+            e.scale = static_cast<float>(r.num_or("scale", 1.0));
+            if (!(e.scale >= .25f && std::isfinite(e.scale))) e.scale = 1.f;
             e.pitch_deg = static_cast<float>(r.num_or("pitch_deg", 0.0));  // 2026-12-09 forge2
             e.roll_deg = static_cast<float>(r.num_or("roll_deg", 0.0));
             if (!std::isfinite(e.pitch_deg + e.roll_deg)) e.pitch_deg = e.roll_deg = 0;
@@ -137,3 +144,70 @@ inline void rotate_about_centre(const float lo[3], const float hi[3], float& ox,
 }
 
 }  // namespace ramps_store
+
+// One welded riding strip instead of competing render-detail and support faces.
+// Coordinates are local metres along the centre of each measured deck.
+namespace ride_surface {
+// Budget for a view from beyond the far lip, with headroom for a chase camera.
+inline float reach(const float* lo,const float* hi,float scale){
+    float ext[3];
+    for(int j=0;j<3;++j)ext[j]=std::fmax(std::fabs(lo[j]),std::fabs(hi[j]));
+    return std::hypot(ext[0],ext[1],ext[2])*scale;
+}
+inline int draw_distance(float radius){
+    return int(std::ceil(std::fmin(65535.f,500.f+6.f*radius)));
+}
+struct Point { float y,z; };
+inline constexpr Point big[]={{-2.659f,0},{-.994f,.492f},{.46f,1.011f},{1.84f,1.594f},
+    {3.153f,2.234f},{4.403f,2.918f},{5.596f,3.64f},{6.739f,4.39f},
+    {7.836f,5.16f},{8.893f,5.94f},{9.915f,6.721f},{10.902f,7.49f}};
+inline constexpr Point kickerProfile[]={{-2.5f,0},{2.441f,.874f}};
+inline constexpr Point twenty[]={{-2.5f,0},{2.205f,1.712f}};
+inline constexpr Point thirty[]={{-2.82f,0},{1.51f,2.5f}};
+struct Profile {
+    const Point* points;
+    int n;
+    float slope(int i) const {
+        const auto a=points[i?i-1:0],b=points[i+1<n?i+1:i];
+        return (b.z-a.z)/(b.y-a.y);
+    }
+    float height(float y) const {
+        int i=0;
+        while(i+2<n && y>points[i+1].y) ++i;
+        const auto a=points[i],b=points[i+1];
+        const float h=b.y-a.y,u=(y-a.y)/h;
+        return a.z+(b.z-a.z)*u*u*(3-2*u)+h*u*(1-u)*((1-u)*slope(i)-u*slope(i+1));
+    }
+    template<class Emit> void strips(float scale,bool grounded,Emit emit) const {
+        // Keep the rounded runout short in world space, even on a 4x ramp.
+        const float start=points[0].y;
+        const float radius=grounded && scale<10000.f?std::fmin(.42f,.75f/scale):0.f;
+        Point prev{start-radius,0};
+        auto add=[&](Point q){emit(prev,q);prev=q;};
+        if(grounded){
+            const float end=start+radius;
+            for(int j=1;j<=16;++j){
+                const float t=j/16.f;
+                add({start-radius+2*radius*t,height(end)*t*t});
+            }
+        }
+        for(int i=1;i<n;++i){
+            const float y0=prev.y,y1=points[i].y;
+            const int steps=int(std::fmin(64.f,std::ceil((y1-y0)*scale/1.25f)))+(n>2?3:0);
+            for(int j=1;j<steps;++j){
+                const float y=y0+(y1-y0)*j/steps;
+                add({y,height(y)});
+            }
+            add(points[i]);
+        }
+    }
+};
+inline Profile profile(const char* name){
+    const std::string id(name);
+    if(id=="mega")return {big,12};
+    if(id=="kicker")return {kickerProfile,2};
+    if(id=="ramp20")return {twenty,2};
+    if(id=="ramp30")return {thirty,2};
+    return {};
+}
+}

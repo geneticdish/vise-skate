@@ -25,7 +25,8 @@ void init(const vise_host_api_v1* host, const std::wstring& ini_path);
 
 // Tick only: disables the whole set for this frame (pad 0). Logs the cost of the first call and every 30 s.
 void suppress();
-void suppress_phone();  // 2026-12-09: phone actions only (grace after a stop)
+void suppress_phone();
+void cancel_phone();
 // 2026-12-09 cardstyle2: the wheel actions only (names with WHEEL / QUICK_SELECT / RADIAL_MENU, next / prev weapon),
 // every tick while the board is out, so LB never opens the game's wheels then (also during a bail handoff).
 void suppress_wheel();

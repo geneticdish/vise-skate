@@ -328,6 +328,7 @@ void init(const vise_host_api_v1* host, const std::wstring& ini) {
     c.on = ini_num(ini, "bnd_on", 1) != 0;
     c.tri_budget = std::clamp(static_cast<int>(ini_num(ini, "bnd_tri_budget", 9000)), 0, 100000);
     c.props = ini_num(ini, "bnd_props", 1) != 0;
+    c.scan_ms = std::clamp(static_cast<int>(ini_num(ini,"bnd_scan_ms",12)),0,100);
     c.props_radius = std::clamp(static_cast<float>(ini_num(ini, "bnd_props_radius", 25)), 5.0f, 80.0f);
     c.props_ms = std::clamp(static_cast<int>(ini_num(ini, "bnd_props_ms", 500)), 100, 10000);
     c.props_max = std::clamp(static_cast<int>(ini_num(ini, "bnd_props_max", 40)), 1, 128);
@@ -435,6 +436,9 @@ void init(const vise_host_api_v1* host, const std::wstring& ini) {
           s.rt_dir.empty() ? "(none: data_root empty, layer mode)" : narrow(s.rt_dir).c_str(), c.tri_budget,
           c.props ? "ON" : "off", c.props_radius, c.props_ms, c.props_max, c.objects_all ? ", every templated object" : "",
           c.rails ? "ON" : "off", c.still_ms, c.still_speed, c.rails_radius, c.view ? "on" : "off");
+    BLOGI("object scan time cap: bnd_scan_ms=%d (0 walks every entity in one tick; a cut scan does not drop props it "
+          "did not reach)",
+          c.scan_ms);
     if (s.rt_dir.empty())
         BLOGW("no runtime template folder (ini data_root and world_cache both empty): cars / props stay boxes");
     if (s.index.empty())
@@ -523,8 +527,9 @@ bool note_dims(uint64_t key, const float lo[3], const float hi[3]) {
     return !m->rejected;
 }
 
-bool scan_objects(const vise::Vec3& at, float radius, int max, std::vector<Obj>& out, int* count_out) {
+bool scan_objects(const vise::Vec3& at, float radius, int max, std::vector<Obj>& out, int* count_out, bool* cut) {
     State& s = S();
+    if (cut) *cut = false;
     ++s.scans;
     if (count_out) *count_out = -1;
     vise::NativeCall c;
@@ -547,10 +552,31 @@ bool scan_objects(const vise::Vec3& at, float radius, int max, std::vector<Obj>&
     q.push_f32(radius);
     q.push_u64(set);
     q.push_i32(3);
+    LARGE_INTEGER q0{}, q1{};
+    QueryPerformanceCounter(&q0);
     const int count = nat(nh::GET_ENTITIES_NEAR_POINT, q, "_GET_ENTITIES_NEAR_POINT") ? q.return_i32(0) : -1;
+    QueryPerformanceCounter(&q1);
     if (count_out) *count_out = count;
     bool ok = count >= 0;
-    for (int i = 0; i < std::min(count, 256) && static_cast<int>(out.size()) < max; ++i) {
+    int walked = 0;
+    bool sliced = false;
+    // Scan budget adapted from Zyder99/vise-skate, commit acbc4ce.
+    const bool budget = cut && s.cfg.scan_ms > 0 && s.freq.QuadPart > 0;
+    LARGE_INTEGER w0{};
+    QueryPerformanceCounter(&w0);
+    for (int i = 0; i < std::min(count, 256); ++i) {
+        if (static_cast<int>(out.size()) >= max) break;
+        if (budget && (i & 7) == 7) {
+            LARGE_INTEGER n{};
+            QueryPerformanceCounter(&n);
+            const double walked_ms = static_cast<double>(n.QuadPart - w0.QuadPart) * 1000.0 /
+                                     static_cast<double>(s.freq.QuadPart);
+            if (walked_ms >= static_cast<double>(s.cfg.scan_ms)) {
+                sliced = true;
+                break;
+            }
+        }
+        ++walked;
         vise::NativeCall it;
         it.push_i32(i);
         it.push_u64(set);
@@ -596,6 +622,7 @@ bool scan_objects(const vise::Vec3& at, float radius, int max, std::vector<Obj>&
     vise::NativeCall d;
     d.push_u64(set);
     nat(nh::DESTROY_ITEMSET, d, "DESTROY_ITEMSET");
+    if (cut) *cut = sliced;
     if (s.scans == 1 || (s.scans % 120) == 0)
         BLOGI("object scan %u at (%.1f, %.1f, %.1f) r %.1f m: %d entities, %zu become bodies (prop template or marked; "
               "%u scans failed so far)",

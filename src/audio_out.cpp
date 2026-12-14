@@ -10,6 +10,7 @@
 // Every runtime call on the feeder is SEH-guarded; a fault switches runtime audio off for the session.
 
 #include "audio_out.hpp"
+#include "replay_audio.hpp"
 
 #include "board.hpp"  // board::game_image(): build-checked image base for the pause bytes
 
@@ -374,6 +375,8 @@ void mix48(uint32_t n) {
             s.pl = tl;
             s.pr = tr;
         }
+        // Record only the game runtime's stereo skate bus, before user volume.
+        replay_audio::deck.process(o,k,g_skating.load() && g_audible.load() && !g_mx.rt_paused);
         // master: volume * fade, limiter
         const float target = g_audible.load() ? 1.0f : 0.0f;
         for (uint32_t j = 0; j < k; ++j) {
@@ -718,8 +721,10 @@ DWORD WINAPI feeder_main(void*) {
         // Runtime pause after our fade (its pull cuts hard): faded, or 300 ms at the latest; resume at once.
         if (pause && (g_mx.fade <= 0.0f || !g_dev.running || now - pause_since >= 300))
             set_rt_paused(true, stale ? "no tick" : "game paused / loading / faded");
-        else if (!pause)
-            set_rt_paused(false, "game running");
+        else if (!pause){
+            const bool replay=replay_audio::command.load()!=replay_audio::live;
+            set_rt_paused(replay,replay?"replay owns sound":"game running");
+        }
 
         const bool need_device = g_audible.load() || g_mx.fade > 0.0f;
         if (need_device && g_dev.api == Api::none && now >= retry_at) {
@@ -1001,6 +1006,11 @@ void VISE_CALL menu_toggle(void*, int32_t on) { g_enabled = on != 0; }
 
 bool enabled() { return g_enabled.load(); }
 
+bool user_menu(){
+    if(!g_host)return false;
+    const uint32_t bits=g_bits_fresh?g_pause_bits.load():pause_signals();
+    return (bits&(kPUser|kPMenu))!=0;
+}
 bool game_paused() {
     if (!g_host) return false;
     const uint32_t bits = g_bits_fresh ? g_pause_bits.load() : pause_signals();

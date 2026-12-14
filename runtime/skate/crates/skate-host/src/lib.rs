@@ -1,4 +1,6 @@
+// Modified for vise-skate: configurable ride physics and animation timing.
 #![allow(dead_code, unused_imports)]
+pub mod ride_tuning;
 mod physics;
 mod graph_host;
 mod graph_runtime;

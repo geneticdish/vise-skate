@@ -35,7 +35,7 @@ float probe(const World& w, float x, float from) {
 
 // Runs a skater from x 0, z0 with speed (vx, vz0) (safe spot on ground safe_z) for at most `secs`; lands on the
 // runtime floor when it has one. Returns the time the guard fired, or -1.
-float run(const World& w, float z0, float vz0, float safe_z, float secs, float vx = 0) {
+float run(const World& w, float z0, float vz0, float safe_z, float secs, float vx = 0, bool unlimited_air = false) {
     fallguard::Timers t;
     t.floor_top = safe_z;  // a safe spot was just stored here
     float x = 0, z = z0, vz = vz0;
@@ -52,7 +52,7 @@ float run(const World& w, float z0, float vz0, float safe_z, float secs, float v
         // the plugin: a floor under the skater only counts within 3 m; a ceiling is under z + 0.5 only when touching
         const bool floor_near = std::isfinite(under) && under > z - 3.0f;
         const float above = floor_near ? NAN : probe(w, x, std::max(z, safe_z) + 3.0f);
-        if (fallguard::step(t, z, kDt, floor_near, under, above, safe_z, kDepth, kFallS)) return s;
+        if (fallguard::step(t, z, kDt, floor_near, under, above, safe_z, kDepth, kFallS, unlimited_air)) return s;
     }
     return -1;
 }
@@ -90,6 +90,9 @@ int main() {
     voidw.floor = NAN;
     const float fall = run(voidw, 0.3f, 0.0f, 0.0f, 5.0f);
     CHECK(fall > 1.5f && fall < 2.5f);
+    // Unlimited air disables the void timer but keeps recovery below known ground.
+    CHECK(run(voidw, 0.3f, 0, 0, 5, 0, true) < 0);
+    CHECK(run(hole, 0.3f, 0, 0, 5, 0, true) > 0);
     // ... and riding uphill when the runtime floor goes (the surface ahead rises over the arc's apex: an apex rule
     // took it for a ceiling and fell back to the free-fall timer, ~2 s). Steeper / faster (0.3 at 15, 0.5 at 10 m/s)
     // the surface outruns the probe start (skater + 3 m) before 0.25 s below: the free-fall timer, as before 7ce89e1.

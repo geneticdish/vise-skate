@@ -2,7 +2,7 @@
 
 How to ride, find your way around and build with vise-skate (Skate 3 skating in GTA VI). Everything here works with a
 controller. Button names are the ones printed on an Xbox pad: **LB / RB** (bumpers), **LT / RT** (triggers),
-**A B X Y**, **D-pad**, **L3 / R3** (click a stick), **Back** (the View button; only the park editor uses it). Skating itself has no keyboard
+**A B X Y**, **D-pad**, **L3 / R3** (click a stick), **Back** (the View button). Skating itself has no keyboard
 controls; keyboard keys are listed only where they exist.
 
 Almost everything starts from **LB**. Hold it while the board is out and the buttons you can use are listed at the bottom right of the screen.
@@ -77,7 +77,7 @@ The list needs the game in **borderless or windowed** mode. In exclusive fullscr
 
 ## The skate menu
 
-**LB** + **D-pad right** opens the skate menu. The menu is only drawn while you hold **LB**. While you are skating, letting go of LB hides it and the game remembers where you were (the list, and the highlighted row): hold LB again and the same place is back, not the key list. Off the board, letting go of LB closes it.
+**LB** + **D-pad right** opens the skate menu. Release **LB** to keep browsing. Press **B** at the top level to close the menu.
 It is a list about half the screen wide, to the right of the minimap.
 
 | Press | Does |
@@ -87,7 +87,7 @@ It is a list about half the screen wide, to the right of the minimap.
 | **B** | Back one list. On the first list: leave the menu (LB shows the key list again) |
 | **LB** + **D-pad right** (while skating) | From any list: back to the key list and forget the place. From the key list: open the menu again |
 
-The remembered place is forgotten when you stop skating, after **B** on the first list, and after a pick that takes you somewhere (teleport, park editor, free camera); LB then shows the key list. Without the board, LB keeps the game's weapon wheel.
+Without the board, LB keeps the game's weapon wheel.
 
 While the menu is open your D-pad and face buttons go to the menu, not to the skater. On foot, the game's own
 controls pause while it is open. It also closes when you pause. The menu opened from VISE Menu (no LB held) stays open until **B**.
@@ -201,7 +201,23 @@ Both reset to the ini values the next time the game starts.
 Skate menu > **Board**: **A** opens a group (Boards, Jokes, Weapons), **A** on a board picks it. It is applied at
 once and remembered.
 
+### review a ride
+
+Press **View** (PlayStation **Create / Share**) or **F6** while riding to review up to 15 seconds.
+Use **LT / RT** to scrub backward or forward, release to pause, and tap **LB / RB** to step frames.
+Playback supports 1×, 0.5× and 0.25× with matching Skate audio. Traffic and pedestrians remain live.
+
+Choose the recorded camera, free camera, tripod or keyframed path. Press **R3** or **Tab** for
+keyframe editing and use the D-pad prompts to manage up to 32 keys. Finish editing before
+ending the ride. Clips and camera keys are temporary.
+
 ### build a skate park
+
+Use **R3 + X** or **F** to toggle ground snapping and **R3 + Y** or **M** to place a session
+marker at the camera target. A saved layout keeps the scale of each ramp. While riding,
+use **LB + D-pad up** or **F5** to return to the marker. **RB + R3** toggles free flight.
+Resuming from flight or returning to an editor marker resets momentum and clears replay history.
+
 
 The park editor is a free camera with a palette (ramps, rails, ledges, bowls, park pieces and more).
 

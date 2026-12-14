@@ -1,5 +1,6 @@
 // vise-skate stage B: runtime character pose -> player skeleton, through skeleton.cpp's post-writer hook.
 // See pose.hpp and code/brain/character/notes/ped-skeleton.md section 9.
+#include "ride_replay.hpp"
 #include "pose.hpp"
 
 #include "skeleton.hpp"
@@ -51,6 +52,7 @@ struct State {
     std::vector<skel::Bone> bones;
     std::vector<int> order;          // bone indices, parents first (by depth)
     std::vector<int16_t> pslot;      // parent slot per bone (-1 root); -2 = parent not animated (not computable)
+    std::vector<uint32_t> replay_slots;
     std::vector<uint8_t> posed_name; // SKEL_* / RB_* (driven by the runtime)
     std::vector<uint8_t> upper;      // 2026-12-10 gun aim: under SKEL_Spine0, not spine (neck, head, arms): GTA's locals
     std::vector<uint8_t> left_arm;   // 2026-12-10 gun aim: SKEL_L_Clavicle and below (Skate's again for one-arm aiming)
@@ -611,8 +613,10 @@ bool resolve(const TickIn& in, skel::Pose& p) {
         }
         skel::reanchor_set(plan);
     }
+    g_s.replay_slots.clear();
     uint32_t posed = 0, held = 0;
     for (uint32_t i = 0; i < n; ++i) {
+        if(g_s.posed_name[i] && g_s.bones[i].slot>=0)g_s.replay_slots.push_back(i);
         posed += (g_s.posed_name[i] && g_s.bones[i].slot >= 0) ? 1u : 0u;
         held += (g_s.bind_follow[i] && g_s.bones[i].slot >= 0) ? 1u : 0u;
     }
@@ -1211,7 +1215,14 @@ void skate_tick(const TickIn& in, skel::Pose& p, bool have) {
     uint32_t n = 0;
     {
         transition::Scope ts("pose.get_pose");
-        n = call_get_pose(g_s.get_pose, in.rt, g_s.mats.data(), g_s.total, fault);
+        if(rideclip::playing && rideclip::pose_sample(g_s.mats,&g_s.replay_slots)){
+            n=g_s.total;
+        } else {
+            n = call_get_pose(g_s.get_pose, in.rt, g_s.mats.data(), g_s.total, fault);
+            if(!fault && n==g_s.total && rideclip::capturing)
+                rideclip::capture_pose(g_s.mats,g_s.replay_slots);
+            if(!fault && n==g_s.total && !rideclip::playing) rideclip::pose_sample(g_s.mats,&g_s.replay_slots);
+        }
     }
     g_s.t_getpose += qpc_us_since(tg);
     if (fault) {
@@ -1253,7 +1264,8 @@ void skate_tick(const TickIn& in, skel::Pose& p, bool have) {
         for (int k = 0; k < 16; ++k) finite = finite && std::isfinite(m[k]);
         if (!finite) continue;
         float ax[3][3], t[3];
-        const float d[3] = {m[12] - ent.t_world[0], m[13] - ent.t_world[1], m[14] - ent.t_world[2]};
+        const auto& offset=rideclip::flight.delta;
+        const float d[3] = {m[12]+offset.x-ent.t_world[0], m[13]+offset.y-ent.t_world[1], m[14]+offset.z-ent.t_world[2]};
         for (int r = 0; r < 3; ++r) {  // model component r = dot(entity row r, world vector)
             t[r] = (ent.r[r][0] * d[0] + ent.r[r][1] * d[1] + ent.r[r][2] * d[2]) /
                    (ent.scale[r] != 0.0f ? ent.scale[r] : 1.0f);

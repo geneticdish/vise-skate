@@ -1528,8 +1528,9 @@ void scan_props(const vise::Vec3& me, ULONGLONG now, void* rt) {
     std::vector<ebounds::Obj> objs;
     // shortcut: scan_objects reads at most 256 entities (enumeration order) within bnd_props_radius; a denser spot
     // loses some, upgrade to a second small scan centred ahead if pa_seen sits at the cap
+    bool scan_cut=false;
     int listed = -1;
-    if (!ebounds::scan_objects(me, bc.props_radius, bc.props_all ? 256 : std::max(bc.props_max * 4, 64), objs, &listed)) {
+    if (!ebounds::scan_objects(me, bc.props_radius, bc.props_all ? 256 : std::max(bc.props_max * 4, 64), objs, &listed, &scan_cut)) {
         ++s.sec.o_scan_fail;  // a failed scan counts no misses
         return;
     }
@@ -1607,7 +1608,7 @@ void scan_props(const vise::Vec3& me, ULONGLONG now, void* rt) {
             continue;
         }
         const float d = dist3(t.pos, me);
-        if (t.extra && now >= t.follow_until) {  // 2026-12-11 bnd_props_all: left the gate (or the scan): unload now
+        if (!scan_cut && t.extra && now >= t.follow_until) {  // 2026-12-11 bnd_props_all: left the gate (or the scan): unload now
             ++s.sec.pa_dropped;
             const auto next = std::next(it);
             obj_erase(it, "left the bnd_props_all gate", now);
@@ -1621,7 +1622,7 @@ void scan_props(const vise::Vec3& me, ULONGLONG now, void* rt) {
             it = next;
             continue;
         }
-        if (d < bc.props_radius - 1.0f && now >= t.follow_until) {  // a knocked prop is followed by its own scans
+        if (!scan_cut && d < bc.props_radius - 1.0f && now >= t.follow_until) {  // a knocked prop is followed by its own scans
             ++s.sec.o_missed;
             if (++t.miss >= s.cfg.obj_miss_scans) {
                 ++s.sec.o_drop_miss;

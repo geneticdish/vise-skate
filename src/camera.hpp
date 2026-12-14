@@ -54,7 +54,8 @@ void update(const SvOutput& out);
 
 // Tick: stop rendering (eases back to GTA's camera) and undo the vignette fix; the script camera is deactivated and
 // destroyed by idle_tick once the ease is done (2026-12-09 lifecycle).
-void off(const char* why);
+void off(const char* why,bool photo=false);
+bool gameplay_rendering();
 
 // 2026-12-09 transition (PORT.md section 33): tick, from start_skating: create the script camera now (not rendered;
 // update() renders it after the first pose). A CREATE_CAMERA -1 is retried every tick, GTA's camera stays meanwhile.

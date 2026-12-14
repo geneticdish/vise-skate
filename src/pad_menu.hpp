@@ -57,6 +57,7 @@ bool menu_wanted();     // the skate menu is up or asked for: plugin_entry compu
 // 2026-12-09 cardstyle2: true = LB + d-pad left starts / stops skating (default), false = LB + d-pad right (old map).
 bool start_left();
 // 2026-12-09 dynobj: the card is up on Debug with "Mark aimed object" selected (aim_mark draws the cursor then).
+void close_for_replay();
 bool review_open();
 // 2026-12-14 (user): the skate menu's selected row takes d-pad left / right (Settings boost rows): plugin_entry skips
 // its LB + left / right chords (start / stop, menu) then

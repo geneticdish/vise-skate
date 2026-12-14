@@ -52,6 +52,9 @@
 // SEH-guarded and switch the runtime off on a fault;
 // every action logs what it did and reads the result back.
 
+#include "ride_rates.hpp"
+#include "ride_replay.hpp"
+#include "photo_guard.hpp"
 #include <vise.hpp>
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -395,6 +398,8 @@ Config load_config(const std::wstring& path, const std::wstring& bin, bool& foun
         g_fall[kDeck].store(ini_num(path, "deck_coll_falling", g_walk[kDeck].load()) != 0);
     }
     camera::g_type.store(ini_str(path, "camera_type", "high") == "low" ? 0 : 1);  // 2026-12-10 (user)
+    const auto foot=GetPrivateProfileIntW(L"Ride",L"Goofy",(c.presentation_flags>>3)&1,path.c_str());
+    c.presentation_flags=(c.presentation_flags&~8u)|(foot?8u:0u);
     camera::g_goofy.store((c.presentation_flags >> 3) & 1);  // the runtime's first stance (create flag bit 3)
     c.gun_damage = std::clamp(static_cast<int>(ini_num(path, "gun_damage", 40)), 1, 1000);
     c.gun_interval_ms = std::clamp(static_cast<int>(ini_num(path, "gun_interval_ms", 160)), 30, 2000);
@@ -457,6 +462,19 @@ struct MenuExtV1 {
     // ABI 1.1 (upstream v0.4.0): 1 while VISE Menu is open. Only present when ext->size covers it.
     int32_t(VISE_CALL* is_menu_open)(void);
 };
+// VISE Menu extension 1.2 appends these entries after the 1.1 table.
+// Leave sizeof(MenuExtV1) intact for older menu-open checks.
+struct RideMenuApi {
+    MenuExtV1 base;
+    using Number=void(VISE_CALL*)(void*,float);
+    vise_status_t(VISE_CALL* register_int)(const char*,const char*,const char*,int32_t,int32_t,int32_t,int32_t,menu_toggle_fn,void*,menu_handle_t*);
+    vise_status_t(VISE_CALL* register_float)(const char*,const char*,const char*,float,float,float,float,Number,void*,menu_handle_t*);
+    vise_status_t(VISE_CALL* register_list)(const char*,const char*,const char*,const char* const*,uint32_t,int32_t,menu_toggle_fn,void*,menu_handle_t*);
+    vise_status_t(VISE_CALL* register_header)(const char*,const char*,menu_handle_t*);
+    vise_status_t(VISE_CALL* set_int)(menu_handle_t,int32_t);
+    vise_status_t(VISE_CALL* set_float)(menu_handle_t,float);
+    vise_status_t(VISE_CALL* set_list_index)(menu_handle_t,int32_t);
+};
 constexpr size_t kMenuExtV10Size = offsetof(MenuExtV1, is_menu_open);
 using GetMenuExtFn = const MenuExtV1*(VISE_CALL*)(void);
 constexpr const char* kPageId = "vise_skate";
@@ -503,6 +521,7 @@ bool guarded(F& f) noexcept {
 // ---------------------------------------------------------------------------------------------------------------
 
 struct Runtime {
+    int camera_sent = -1;
     HMODULE mod = nullptr;
     uint32_t abi = 0;
     SvCreateFn create = nullptr;
@@ -510,7 +529,7 @@ struct Runtime {
     SvRequestActivateFn activate = nullptr;
     SvDeactivateFn deactivate = nullptr;
     SvStepFn step = nullptr;
-    SvGetOutputFn output = nullptr;
+    SvGetOutputFn output = nullptr, tick_output = nullptr;
     SvGetStatusTextFn status_text = nullptr;
     // optional
     SvSetHostWorldFn set_host_world = nullptr;
@@ -563,6 +582,9 @@ struct PadReader {
     AxisFn axis = nullptr;
     ButtonFn button = nullptr;
     IsVirtualFn is_virtual = nullptr;
+    using VendorFn=uint16_t(__cdecl*)(uint32_t);
+    VendorFn vendor=nullptr;
+    bool sony=true;
     NameForIdFn name_for_id = nullptr;
     void* gp = nullptr;
     uint32_t gp_id = 0;
@@ -601,6 +623,7 @@ struct PadReader {
         axis = reinterpret_cast<AxisFn>(p("SDL_GetGamepadAxis"));
         button = reinterpret_cast<ButtonFn>(p("SDL_GetGamepadButton"));
         is_virtual = reinterpret_cast<IsVirtualFn>(p("SDL_IsJoystickVirtual"));
+        vendor=reinterpret_cast<VendorFn>(p("SDL_GetGamepadVendorForID"));
         name_for_id = reinterpret_cast<NameForIdFn>(p("SDL_GetGamepadNameForID"));
         if (!was_init || !get_gamepads || !sdl_free || !from_id || !axis || !button) {
             sdl = nullptr;
@@ -636,6 +659,10 @@ struct PadReader {
         if (found_id != gp_id || found != gp) {
             const char* nm = name_for_id && found_id ? name_for_id(found_id) : nullptr;
             gp_name = nm ? nm : (found ? "?" : "");
+            auto vid=vendor && found_id ? vendor(found_id):0;
+            sony=vid==0x054c || gp_name.find("DualSense")!=std::string::npos ||
+                 gp_name.find("DualShock")!=std::string::npos ||
+                 (!vid && gp_name.find("Xbox")==std::string::npos);
         }
         gp = found;
         gp_id = found_id;
@@ -806,7 +833,8 @@ struct Plugin {
     const MenuExtV1* menu = nullptr;
     ULONGLONG next_menu_try = 0;
     menu_handle_t page = 0;
-    menu_handle_t items[4] = {};  // 2026-12-11 menu-cleanup: Start, Stop, Open skate menu, Status
+    menu_handle_t settings_page=0;
+    menu_handle_t items[48] = {};  // 2026-12-11 menu-cleanup: Start, Stop, Open skate menu, Status
     int item_count = 0;
     std::atomic<uint32_t> reqs{0};
 };
@@ -1000,6 +1028,8 @@ void load_runtime(Plugin& p) {
     sym(r.mod, r.deactivate, "sv_deactivate", &missing);
     sym(r.mod, r.step, "sv_step", &missing);
     sym(r.mod, r.output, "sv_get_output", &missing);
+    sym(r.mod, r.tick_output, "sv_get_tick_output", nullptr);
+    LOGI("Motion source: %s", r.tick_output ? "exact ticks available" : "legacy blended output");
     sym(r.mod, r.status_text, "sv_get_status_text", &missing);
     sym(r.mod, r.set_host_world, "sv_set_host_world", nullptr);
     sym(r.mod, r.track, "sv_lifecycle_track", nullptr);
@@ -1066,6 +1096,7 @@ void create_runtime(Plugin& p) {
         return;
     }
     r.rt = h;
+    r.camera_sent = -1;
     LOGI("sv_create(data %s, cache %s, log %s, flags %u) -> %p", root.c_str(), cache.c_str(),
          logp.empty() ? "-" : logp.c_str(), p.cfg.presentation_flags, h);
     if (h) {
@@ -1084,13 +1115,14 @@ void runtime_fault(const char* what) {
     LOGW("runtime call %s faulted: runtime switched off until restart", what);
 }
 
-bool rt_output(SvOutput& o) {
+bool rt_output(SvOutput& o, bool exact=false) {
     Runtime& r = g->run;
     if (!r.live()) return false;
     o = {};
     o.size = sizeof(o);
     uint32_t ok = 0;
-    auto f = [&] { ok = r.output(r.rt, &o); };
+    auto read = exact && r.tick_output ? r.tick_output : r.output;
+    auto f = [&] { ok = read(r.rt, &o); };
     if (!guarded(f)) return runtime_fault("sv_get_output"), false;
     return ok != 0;
 }
@@ -1519,7 +1551,9 @@ void push_host_world(const char* why) {
     uint32_t patch_tris = 0;
     if (std::isfinite(qx + qy)) {
         under = "ok";
-        if (!tri_under(all, 0, all.size(), qx, qy, &under_z, std::isfinite(qz) ? qz + 1.5f : INFINITY)) {
+        const float ceiling=std::isfinite(qz)?qz+1.5f:INFINITY;
+        if (ramps::supports(qx,qy,ceiling,&under_z,tri_under)) under="placed ramp";
+        else if (!tri_under(all, 0, all.size(), qx, qy, &under_z, ceiling)) {
             if (auto_coll && (coarse_dropped || bake_dropped)) {  // keep the whole coarse grid (and no baked filter)
                 all.clear();
                 kinds.clear();
@@ -1854,7 +1888,7 @@ void sample_tick() {
 
 // 2026-12-10 (user): Debug "GTA ped" skating / walking collision for the current Skate state
 bool ped_coll_want() {
-    return g->hold.for_skate && diagcoll::on(diagcoll::kPed, diagcoll::mode_of(g->life_have ? g->life.skate_state : 0));
+    return !rideclip::flight.on && g->hold.for_skate && diagcoll::on(diagcoll::kPed, diagcoll::mode_of(g->life_have ? g->life.skate_state : 0));
 }
 
 void apply_hold(const vise::NativeHandle& ped, bool hold) {
@@ -2076,14 +2110,15 @@ void recover_runtime(const char* why) {
     LOGI("runtime recovery %u: new handle %p (loading; a start runs once it is READY)", r.recoveries, r.rt);
 }
 
-ULONGLONG g_phone_grace_until = 0;
-bool g_goto_teleported = false;  // 2026-12-09: set when the marker return lands (ends the synthetic go-to hold)  // 2026-12-09: phone actions stay disabled a moment after a stop
+bool g_goto_teleported = false;  // 2026-12-09: set when the marker return lands (ends the synthetic go-to hold)
 
 // put_away (2026-12-09 lifecycle): the user's stop (LB + d-pad right / menu). In a lifecycle session the board is
 // put away (hidden, kept) instead of dropped on the ground; every other stop (bail, fall guard, error) leaves it to
 // board_on_stop as before.
 void stop_skating(const char* why, bool put_away = false) {
-    g_phone_grace_until = GetTickCount64() + 2000;
+    rideclip::flight={};
+    rideclip::clear();
+    photo_guard::live={};
     if (g->skate == SkateState::off) {
         LOGI("stop (%s): not skating", why);
         return;
@@ -2269,6 +2304,10 @@ void start_skating(const char* why = "user", bool on_board = false) {
 void world_wait_begin(const vise::Vec3& spot, const char* who);
 const char* g_active_note = nullptr;  // 2026-12-11 teleport: log the arrival state on the next runtime ACTIVE
 
+namespace rideprefs {
+std::atomic<bool> unlimited{true};
+bool airtime(){ return unlimited.load(); }
+}
 void fall_guard_tick(const SvOutput& o, float dt) {
     Guard& gd = g->guard;
     const ULONGLONG now = GetTickCount64();
@@ -2296,7 +2335,7 @@ void fall_guard_tick(const SvOutput& o, float dt) {
     float above = NAN;
     if (floor_near || !ground_probe(p.x, p.y, from, above, nullptr)) above = NAN;
     const bool fire = fallguard::step(gd, p.z, dt, floor_near, under, above, gd.have_safe ? gd.safe.z : NAN,
-                                      g->cfg.fall_depth, g->cfg.fall_s);
+                                      g->cfg.fall_depth, g->cfg.fall_s, rideprefs::airtime());
     if (now < gd.cooldown_until || gd.wait) return;
     if (!fire) return;
     if (!gd.have_safe) {
@@ -3030,6 +3069,62 @@ void tick() {
 }  // namespace bail
 // ---- end 2026-12-09 bail handoff ----
 
+namespace rideprefs {
+std::atomic<unsigned> difficulty{1}, style{0};
+int icons=0;
+std::atomic<bool> dirty{true};
+const char* levels[]{"Difficulty: Easy","Difficulty: Normal","Difficulty: Hardcore"};
+const char* styles[]{"Style: Default","Style: Loose","Style: Gonzo","Style: Aggressive"};
+void VISE_CALL replay(void*) { if(g && g->skate==SkateState::active) rideclip::request=true; }
+void VISE_CALL air_toggle(void*, int32_t on){ unlimited=on!=0; dirty=true; }
+void VISE_CALL level(void*) { difficulty=(difficulty.load()+1)%3; dirty=true; }
+void VISE_CALL change(void*) { style=(style.load()+1)%4; dirty=true; }
+void load(const wchar_t* file) {
+    for(int i=0;i<2;++i)
+        ride_rates::values[i]=std::clamp(int(GetPrivateProfileIntW(L"Ride",i?L"FlipTenths":L"GravityTenths",10,file)),ride_rates::low[i],ride_rates::high[i]);
+    ride_rates::grind=std::clamp(int(GetPrivateProfileIntW(L"Ride",L"GrindAssistLevel",2,file)),0,4);
+    icons=GetPrivateProfileIntW(L"Ride",L"ReplayIcons",0,file)%3;
+    rideclip::smoothing=GetPrivateProfileIntW(L"Ride",L"SmoothMotion",1,file)!=0;
+    unlimited=GetPrivateProfileIntW(L"Ride",L"UnlimitedAir",1,file)!=0;
+    difficulty=GetPrivateProfileIntW(L"Ride",L"Difficulty",1,file)%3;
+    style=GetPrivateProfileIntW(L"Ride",L"Style",0,file)%4;
+}
+void apply(Runtime& r,bool activating) {
+    if(ride_rates::changed || activating){
+        using SetRates=unsigned(__cdecl*)(unsigned,unsigned);
+        auto set=reinterpret_cast<SetRates>(GetProcAddress(r.mod,"sv_set_ride_tuning"));
+        auto* v=ride_rates::values;
+        unsigned ok=0;
+        auto tune=[&]{ if(set) ok=set(v[0],v[1]); };
+        if(!guarded(tune) || !ok) LOGW("Ride tuning unavailable in runtime");
+        else {
+            LOGI("Physics: gravity %.1fx, flip speed %.1fx",v[0]*.1,v[1]*.1);
+
+        }
+        using SetGrind=unsigned(__cdecl*)(unsigned);
+        auto grind=reinterpret_cast<SetGrind>(GetProcAddress(r.mod,"sv_set_grind_assist"));
+        unsigned accepted=0;
+        auto applyGrind=[&]{if(grind)accepted=grind(ride_rates::grind);};
+        if(!guarded(applyGrind) || !accepted)LOGW("Grind Assist unavailable in runtime");
+        else LOGI("Grind Assist: %s",ride_rates::levels[ride_rates::grind]);
+        ride_rates::changed=false;
+    }
+    bool save=dirty.exchange(false);
+    if (!save && !activating) return;
+    auto d=difficulty.load(), s=style.load();
+    auto level_fn=reinterpret_cast<SvSetDifficultyFn>(GetProcAddress(r.mod,"sv_set_difficulty"));
+    auto style_fn=reinterpret_cast<SvSetRidingStyleFn>(GetProcAddress(r.mod,"sv_set_riding_style"));
+    auto limit_fn=reinterpret_cast<SvSetAirLimitFn>(GetProcAddress(r.mod,"sv_set_air_limit"));
+    const bool unbounded=airtime();
+    unsigned queued=0;
+    unsigned a=0,b=0;
+    auto call=[&]{if(limit_fn) queued=limit_fn(r.rt,unbounded ? 0.f : 30.f); if(level_fn) a=level_fn(r.rt,d); if(style_fn) b=style_fn(r.rt,s);};
+    if (!guarded(call)) { LOGW("Ride settings call failed"); return; }
+    LOGI("Unlimited airtime %s (queued %u)",unbounded ? "on" : "off",queued);
+    LOGI("Ride %s (%u), %s (%u)",levels[d],a,styles[s],b);
+
+}
+}
 void skate_tick(const SvPad& pad, float dt) {
     Runtime& r = g->run;
     if (g->skate == SkateState::off) {
@@ -3074,9 +3169,81 @@ void skate_tick(const SvPad& pad, float dt) {
         return;
     }
     if (!r.live()) return stop_skating("runtime gone");
+    if(rideclip::handed_off || photo_guard::live.active)return;
+    if(rideclip::playing && audio_out::game_paused()){
+        rideclip::edge=0;
+        return;
+    }
     const vise::NativeHandle ped = player_ped();
     if (const char* why = blocked(ped)) return stop_skating(why);
     if (g->cfg.suppress_controls) suppress_controls(g->cfg.camera);
+    // Measure actual script update intervals separately from the game's
+    // time scale. Fixed storage keeps allocations out of this hot path.
+    auto pacing=[](float wall,int mode){
+        static int prior=-1,n=0;
+        static float elapsed=0,ms[1024];
+        if(mode!=prior || !(wall>0 && wall<1.f)){
+            prior=mode;n=0;elapsed=0;return;
+        }
+        ms[n++]=wall*1000;
+        elapsed+=wall;
+        if(elapsed>=5 || n==1024){
+            std::sort(ms,ms+n);
+            LOGI("Pacing: %s %d updates, interval ms median %.2f p95 %.2f p99 %.2f max %.2f",
+                mode==0?"ride":mode==1?"replay":mode==2?"quarter":"paused",
+                n,ms[n/2],ms[n*95/100],ms[n*99/100],ms[n-1]);
+            elapsed=0;n=0;
+        }
+    };
+    auto& flight=rideclip::flight;
+    if(flight.on){
+        auto& o=g->out;
+        if(!flight.leaving) flight.move(o,dt);
+        const auto at=o.skater_position;
+        if(!std::isfinite(at.x+at.y+at.z+flight.facing)) return stop_skating("invalid flight pose");
+        place_ped(ped,{at.x,at.y,at.z+g->cfg.ped_z_offset});
+        set_heading(ped,flight.facing);
+        cam_update(o);
+        if(!flight.leaving) return;
+        // Activation accepts only READY. Never block the script waiting on the worker.
+        const auto nowMs=GetTickCount64();
+        if(!flight.suspended){
+            uint32_t ok=0;
+            auto suspend=[&]{ok=r.deactivate(r.rt);};
+            if(!guarded(suspend) || !ok) return stop_skating("noclip suspend failed");
+            flight.suspended=nowMs;
+            return;
+        }
+        if(nowMs-flight.suspended>5000) return stop_skating("noclip resume timeout");
+        SvOutput state{};
+        if(!rt_output(state) || state.status!=SV_STATUS_READY) return;
+        SvSpawn sp{};
+        sp.size=sizeof(sp); sp.position=at;
+        sp.heading_degrees=flight.az*kRadToDeg;
+        sp.aspect_ratio=g->cfg.aspect;
+        uint32_t ok=0;
+        auto resume=[&]{ok=r.activate(r.rt,&sp);};
+        if(!guarded(resume) || !ok) return stop_skating("noclip resume failed");
+        g->spawn_at={at.x,at.y,at.z};
+        g->stale_skips=0; g->guard={}; g->life_session=false;
+        g->skate=SkateState::activating; g->skate_since=nowMs;
+        flight={};
+        rideclip::clear();
+        rideclip::waiting=true;
+        LOGI("Skate noclip OFF: restarting at %.2f %.2f %.2f",at.x,at.y,at.z);
+        return;
+    }
+    if(g->skate==SkateState::active && rideclip::update(dt)){
+        pacing(g->last_wall_dt,rideclip::paused?3:rideclip::rate==.25f?2:1);
+        rideclip::sample(rideclip::index,rideclip::cursor);
+        const auto& frame=rideclip::display;
+        g->out=frame.out;
+        auto pos=g->out.skater_position;
+        place_ped(ped,{pos.x,pos.y,pos.z+g->cfg.ped_z_offset});
+        set_heading(ped,frame.heading);
+        cam_update(g->out);
+        return;
+    }
     SvInput in{};
     in.size = sizeof(in);
     in.dt_seconds = dt;
@@ -3086,7 +3253,7 @@ void skate_tick(const SvPad& pad, float dt) {
     auto f = [&] { stepped = r.step(r.rt, &in); };
     if (!guarded(f)) return runtime_fault("sv_step"), stop_skating("sv_step faulted");
     SvOutput& o = g->out;
-    if (!rt_output(o)) return;
+    if (!rt_output(o,rideclip::smoothing.load())) return;
     const ULONGLONG now = GetTickCount64();
     if (o.status == SV_STATUS_ERROR) {
         LOGW("runtime error: %s", rt_status_text().c_str());
@@ -3099,6 +3266,7 @@ void skate_tick(const SvPad& pad, float dt) {
         if (now - g->skate_since > 30000) stop_skating("activation took over 30 s");
         return;
     }
+    rideprefs::apply(r,g->skate == SkateState::activating);
     if (g->skate == SkateState::activating) {
         g->skate = SkateState::active;
         g->active_since = now;
@@ -3138,6 +3306,7 @@ void skate_tick(const SvPad& pad, float dt) {
     }
     {  // 0.5.0 session markers: place chord -> tile; skater jump -> resample at the new spot (marker.cpp)
         const marker::Step ms = marker::on_active(pad, o, marker_current(), g->cfg.probe_up);
+        if(ms.placed && !marker::last_place_doubtful())forge::spot.valid=false;
         if (ms.teleport) {
             g_goto_teleported = true;
             const vise::Vec3 c{ms.x, ms.y, p.z};
@@ -3177,14 +3346,33 @@ void skate_tick(const SvPad& pad, float dt) {
             }
         }
         const float hdg = wrap_pi(base + gun::face_aim(base, dt));
+        pacing(g->last_wall_dt,0);
+        rideclip::live(o,hdg,dt);
+        static uint64_t start_ms=0,first_tick=0,prior_tick=0;
+        static unsigned samples=0,duplicate=0;
+        if(!start_ms || o.tick<prior_tick || rideclip::count==1 || now-start_ms>5500){
+            start_ms=now; first_tick=o.tick; samples=duplicate=0;
+        }else{
+            ++samples;
+            if(o.tick==prior_tick)++duplicate;
+            if(now-start_ms>=5000){
+                const double hz=1000.0/double(now-start_ms);
+                LOGI("Motion: physics %.1f Hz, host %.1f Hz, repeated samples %u/%u, smoothing %s",
+                     double(o.tick-first_tick)*hz,samples*hz,duplicate,samples,rideclip::smoothing.load()?"on":"off");
+                start_ms=now;first_tick=o.tick;samples=duplicate=0;
+            }
+        }
+        prior_tick=o.tick;
+        const auto drawn=rideclip::visual ? rideclip::display.out.skater_position:p;
+        const float facing=rideclip::visual ? rideclip::display.heading:hdg;
         // 2026-12-09 anim-inject: while aiming (and with ainj_matrix_place) ainj moves the ped by its matrix (then
         // no teleport natives this tick). The secmo placement modes / forced update were deleted 2026-12-10 (review S12).
-        if (!ainj::place(ped, {p.x, p.y, p.z + g->cfg.ped_z_offset}, hdg)) {
-            place_ped(ped, {p.x, p.y, p.z + g->cfg.ped_z_offset});
-            set_heading(ped, hdg);
+        if (!ainj::place(ped, {drawn.x, drawn.y, drawn.z + g->cfg.ped_z_offset}, facing)) {
+            place_ped(ped, {drawn.x, drawn.y, drawn.z + g->cfg.ped_z_offset});
+            set_heading(ped, facing);
         }
     }
-    cam_update(o);
+    cam_update(rideclip::visual ? rideclip::display.out:o);
     fall_guard_tick(o, dt);  // 0.6.0: may stop skating (respawn); nothing below uses runtime state
     if (g->skate == SkateState::off) return;
     if (now >= g->next_out_log) {
@@ -3785,37 +3973,13 @@ void world_coll_tick() {
          ret != want ? ", MISMATCH: older runtime drops bit 2 (body off the world, cars too)" : "");
 }
 
-// 2026-12-14 (user): Skate's own air-time reset (300 frames = 5 s airborne -> back to the last checkpoint) cut every
-// 25-40 m/s jump boost short ("air reset" in skatev-runtime.log). Raised to 30 s once per runtime (a 40 m/s jump is
-// ~8 s in the air): still a backstop for a stuck or hovering skater the fall guard does not count (review 2026-12-14).
-void air_limit_tick() {
-    static void* sent = nullptr;
-    static void* warned = nullptr;
-    Runtime& r = g->run;
-    if (!r.live() || r.rt == sent) return;
-    auto fn = reinterpret_cast<SvSetAirLimitFn>(GetProcAddress(r.mod, "sv_set_air_limit"));
-    if (!fn) {
-        sent = r.rt;
-        return LOGW("air time: no sv_set_air_limit export (older runtime): Skate resets after 5 s in the air");
-    }
-    uint32_t ret = 0;
-    auto f = [&] { ret = fn(r.rt, 30.0f); };
-    if (!guarded(f)) { sent = r.rt; return runtime_fault("sv_set_air_limit"); }
-    if (ret == 1) {
-        sent = r.rt;
-        return LOGI("air time: Skate's air reset raised from 5 s to 30 s (sv_set_air_limit(30) -> 1)");
-    }
-    if (warned != r.rt) LOGW("air time: sv_set_air_limit(30) -> %u (not queued), retrying each tick", ret);
-    warned = r.rt;
-}
 
 // 2026-12-10 (user): Skate 3 camera Low / High (camera::g_type) -> sv_set_camera_type when it changes
 void cam_type_tick() {
-    static int sent = 1;  // the runtime's default (High)
     Runtime& r = g->run;
     const int want = camera::g_type.load();
-    if (!r.live() || want == sent) return;
-    sent = want;
+    if (!r.live() || want == r.camera_sent) return;
+    r.camera_sent = want;
     auto fn = reinterpret_cast<SvSetCameraTypeFn>(GetProcAddress(r.mod, "sv_set_camera_type"));
     if (!fn) return LOGW("camera type: no sv_set_camera_type export (older runtime)");
     uint32_t ret = 0;
@@ -3826,18 +3990,18 @@ void cam_type_tick() {
 
 // 2026-12-10 (user): regular / goofy (camera::g_goofy, LB + R3) -> sv_set_stance when it changes
 void stance_tick() {
-    static int sent = -1;  // first live tick: the create flag already set it
+    static int sent = -1;
     Runtime& r = g->run;
     const int want = camera::g_goofy.load();
     if (!r.live()) return;
-    if (sent < 0) sent = static_cast<int>((g->cfg.presentation_flags >> 3) & 1);
+    if(sent<0) sent=static_cast<int>((g->cfg.presentation_flags>>3)&1);
     if (want == sent) return;
-    sent = want;
     auto fn = reinterpret_cast<SvSetStanceFn>(GetProcAddress(r.mod, "sv_set_stance"));
     if (!fn) return LOGW("stance: no sv_set_stance export (older runtime)");
     uint32_t ret = 0;
     auto f = [&] { ret = fn(r.rt, static_cast<uint32_t>(want)); };
     if (!guarded(f)) return runtime_fault("sv_set_stance");
+    if(ret) sent=want;
     LOGI("Skate stance: %s (sv_set_stance(%d) -> %u)", want ? "goofy" : "regular", want, ret);
 }
 
@@ -4705,6 +4869,7 @@ void VISE_CALL on_action(void* user) {
 // Rails editor, Debug), except the ones removed for good: A/B Keep cars, the three input probes, Sample ground now,
 // Camera: next vignette fix, the bake actions (aimed / area / marks / cleanup / detail / size / radius), card height.
 
+#include "native_ride.inl"
 void try_attach_menu() {
     Plugin& p = *g;
     if (p.menu) return;
@@ -4754,6 +4919,7 @@ void try_attach_menu() {
             p.items[p.item_count++] = h;
     }
     p.menu = ext;
+    native_ride::mount(p,ext);
     LOGI("VISE Menu page 'Skate' mounted (%d rows: start, stop, %sstatus)", p.item_count,
          has_open ? "open skate menu, " : "[no 'Open skate menu': vise-menu ext ABI 1.0, no is_menu_open] ");
 }
@@ -4766,6 +4932,7 @@ void detach_menu() noexcept {
     }
     for (int i = 0; i < g->item_count; ++i) g->menu->unregister_item(g->items[i]);
     g->item_count = 0;
+    if(g->settings_page) g->menu->unregister_submenu(g->settings_page);
     if (g->page) g->menu->unregister_submenu(g->page);
     g->menu = nullptr;
 }
@@ -4908,6 +5075,7 @@ void tick_body() {
     skel::timing_note_tick();
     const int64_t tm0 = perf::now();
     try_attach_menu();
+    native_ride::sync(p);
     const float dt = step_dt();
     perf::tick_begin(p.last_frame_dt, p.last_wall_dt);
     perf::add(perf::kMenu, tm0);
@@ -4915,13 +5083,106 @@ void tick_body() {
     // pad; every other reader (chords, menus, Skate, probes) sees a neutral pad
     const SvPad raw_pad = p.pad.read();
     SvPad pad = raw_pad;
+    const auto* menu_api=p.menu;
+    const bool vise_open=menu_api && menu_api->size>=sizeof(MenuExtV1) && menu_api->is_menu_open &&
+                         GetModuleHandleW(L"vise-menu.asi") && menu_api->is_menu_open()!=0;
+    const bool game_pause=p.skate==SkateState::active && audio_out::game_paused();
+    const bool focused_pad=rideclip::focused();
+    const bool mouseActive=focused_pad && !vise_open && !game_pause && !rideclip::handed_off &&
+        (forge::active() || rideclip::playing);
+    const bool startingMouse=mouseActive && !editor_mouse::listening;
+    editor_mouse::begin_frame(mouseActive);
+    static bool motionSeen=false;
+    if(startingMouse){
+        motionSeen=false;
+        LOGI("Editor mouse: %s",editor_mouse::remove_watch?"SDL3 event watch registered":"cursor fallback only");
+    }
+    if(!motionSeen && editor_mouse::frame.relative){
+        LOGI("Editor mouse: SDL3 relative movement received");
+        motionSeen=true;
+    }
+    const bool ordinary=p.skate==SkateState::active && !rideclip::playing && !forge::wants_pad();
+    const bool menu_input=focused_pad && !vise_open && ((raw_pad.buttons&kXStart) || rideclip::held(VK_ESCAPE));
+    const bool entering=ordinary && (menu_input || (game_pause && audio_out::user_menu()));
+    const bool manual=photo_guard::live.active && focused_pad && rideclip::pressed(VK_F6);
+    const auto photo=photo_guard::live.tick(ordinary,entering,game_pause,
+        photo_guard::live.active && !game_pause && camera::gameplay_rendering(),manual,GetTickCount64());
+    if(photo==photo_guard::Event::release){
+        camera::off("GTA menu while riding",true);
+        pad_menu::close_for_replay();
+        rideclip::capturing=false;
+        LOGI("Photo mode: live skating suspended, GTA owns camera and effects");
+    }
+    if(photo==photo_guard::Event::resume){
+        rideclip::waiting=true;
+        LOGI("Photo mode: returning to live skating");
+    }
+    if(photo_guard::live.active){
+        pad={};pad.connected=raw_pad.connected;
+        rideclip::request=false;
+    }
+    const bool can_replay = !photo_guard::live.active && !vise_open && p.skate==SkateState::active && p.run.live() && !forge::wants_pad()
+        && !skate_ui::menu_open() && !game_pause && rideclip::focused();
+    if(p.skate==SkateState::off) rideclip::waiting=false;
+    auto& flight=rideclip::flight;
+    const bool allowFlight=can_replay && !rideclip::playing && !rideclip::waiting &&
+        !pad_menu::menu_wanted() && !bail::active() && !entering && !gun::aiming;
+    if(flight.chord(raw_pad.connected?raw_pad.buttons:0,allowFlight && !(raw_pad.buttons&kXLShoulder))){
+        if(!flight.on){
+            flight.on=true;
+            flight.origin=p.out.skater_position;
+            flight.facing=heading_rad(player_ped());
+            flight.az=p.out.camera_valid?p.out.camera_rotation.z*kDegToRad:flight.facing;
+            flight.tilt=-.20f;
+            rideclip::visual=rideclip::capturing=false;
+            LOGI("Skate noclip ON");
+        } else flight.leaving=true;
+    }
+    if(flight.on){
+        flight.input=allowFlight ? raw_pad : SvPad{};
+        pad={}; pad.connected=raw_pad.connected;
+        rideclip::request=false;
+    }
+    if(rideclip::take_pad(pad,can_replay && !flight.on) && !forge::wants_pad())
+        pad_menu::close_for_replay();
     uint32_t r = p.reqs.exchange(0);
+    const bool ridingNow=p.skate!=SkateState::off && focused_pad;
+    const bool emergency=rideclip::escape_chord(raw_pad.buttons,GetTickCount64(),ridingNow);
+    const bool stopKey=rideclip::pressed(VK_F10);
+    if(emergency || (ridingNow && stopKey)){
+        LOGI("Skate: emergency stop requested");
+        r|=kRStop;
+    }
+    if(rideclip::playing){
+        // A transient system pause (0x21 in the ride log) is not a user menu.
+        const bool menu=menu_input || (game_pause && audio_out::user_menu()) ||
+                        (rideclip::handed_off && game_pause);
+        const bool resume=rideclip::handed_off && can_replay &&
+            ((rideclip::edge & rideclip::share) || rideclip::pressed(VK_F6));
+        const bool gameplay=rideclip::handed_off && can_replay && !menu && camera::gameplay_rendering();
+        const auto transition=rideclip::transfer(menu,resume,gameplay,GetTickCount64());
+        if(transition==rideclip::Transfer::release){
+            camera::off("GTA pause / photo mode",true);
+            LOGI("Replay: camera and controls released. Create or F6 resumes after closing GTA menus.");
+        }
+        if(transition==rideclip::Transfer::resume)
+            LOGI("Replay: resumed paused after GTA menu");
+
+    }
     const ULONGLONG now = GetTickCount64();
     {
+        if(rideclip::pressed(VK_F3) && focused_pad && !vise_open && !game_pause && !rideclip::playing &&
+           !photo_guard::live.active && !forge::active() && !skate_ui::park_busy() &&
+           !audio_out::game_paused()) forge::request_enter("F3");
+        if(rideclip::pressed(VK_F4) && focused_pad && !vise_open && !game_pause && !rideclip::playing &&
+           !photo_guard::live.active && !forge::wants_pad() && !skate_ui::park_busy() &&
+           !rideclip::held(VK_MENU) && !audio_out::game_paused())
+            r|=p.skate==SkateState::off?kRStart:kRStop;
         if (r & kRForge) forge::request_enter("VISE Menu");
         forge::TickIn fi;
         fi.ped = player_ped();
-        fi.pad = raw_pad;
+        fi.pad = pad;
+        fi.sony=rideprefs::icons==1 || (!rideprefs::icons && p.pad.sony);
         fi.skating = p.skate != SkateState::off;
         fi.player_free = forge::enter_pending() && !p.hold.held && !skate_ui::park_busy() && blocked(fi.ped) == nullptr;
         fi.dt = dt;
@@ -4974,18 +5235,6 @@ void tick_body() {
             else skate_ui::menu_request_toggle(), lb_left_edge = true;
         }
     }
-    {  // 2026-12-09: after a stop, keep the phone shut for 2 s and while d-pad up is still held (max 10 s): the
-       // go-to-marker hold (LB + up) otherwise reaches the phone / scan app the moment suppression ends
-        static ULONGLONG hard_end = 0;
-        if (g_phone_grace_until && p.skate == SkateState::off) {
-            if (!hard_end) hard_end = g_phone_grace_until + 8000;
-            if ((pad.buttons & kXDpadUp) && now < hard_end && g_phone_grace_until < now + 100) g_phone_grace_until = now + 100;
-            if (now < g_phone_grace_until) controls::suppress_phone();
-            else g_phone_grace_until = 0, hard_end = 0;
-        } else if (p.skate != SkateState::off) {
-            hard_end = 0;
-        }
-    }
     {  // 0.5.0 skate list menu (LB + d-pad right; 2026-12-11: LB + Back removed): opening needs a free (or skating) player on foot
         bool can_open = false;
         if (lb_left_edge || skate_ui::menu_open())
@@ -5007,10 +5256,7 @@ void tick_body() {
         {  // review M2: VISE Menu reads the same d-pad / A / B: the card ignores the pad while it is open and until
            // every button is released after it closed (the B that closed VISE Menu must not close the card)
             static bool vm_block = false;
-            const MenuExtV1* m = p.menu;
-            const bool vm_open = m && m->size >= sizeof(MenuExtV1) && m->is_menu_open &&
-                                 GetModuleHandleW(L"vise-menu.asi") && m->is_menu_open() != 0;
-            vm_block = vm_open || (vm_block && pad.buttons != 0);
+            vm_block = vise_open || (vm_block && pad.buttons != 0);
             if (vm_block) pin.buttons = 0;
         }
         pin.riding = p.skate == SkateState::active && p.run.live();
@@ -5065,14 +5311,29 @@ void tick_body() {
         // 2026-12-09 cardstyle2: while the board is out (skating, activating, a bail handoff on foot) the game's weapon
         // / item / character wheels stay shut on LB (skate_tick's full set covers skating when suppress_controls=1;
         // this small set also covers the handoff and suppress_controls=0)
-        if (pin.board_out) controls::suppress_wheel();
+        if (pin.board_out && !rideclip::handed_off && !photo_guard::live.active) controls::suppress_wheel();
     }
-    {  // 2026-12-11 (user): LB + d-pad up (card up / go-to-marker) opened GTA's phone, stuck open. Keep the phone shut
-       // while the card is up or LB is held, and after that until d-pad up is released.
-        static bool up_latch = false;
-        const bool lb_card = pm.active || (pad.buttons & kXLShoulder);
-        up_latch = (pad.buttons & kXDpadUp) && (up_latch || lb_card);
-        if (lb_card || up_latch) controls::suppress_phone();
+    // Read physical input before Skate's synthetic marker hold. Pre-arm
+    // on the shoulder, including the first frame of a simultaneous tap.
+    static rideclip::PhoneGuard phone;
+    const bool skateOwnsUp=p.skate!=SkateState::off || p.guard.wait || bail::active() ||
+        forge::wants_pad() || (r&kRStart);
+    const bool owned=skateOwnsUp || pm.active;
+    const bool gameOwns=game_pause || vise_open || photo_guard::live.active ||
+                         rideclip::handed_off || !focused_pad || !raw_pad.connected;
+    // Cover the first Create press, F6 entry, paused editor, and the
+    // neutral-input wait on exit. Circle must remain available to GTA.
+    const bool replayInput=rideclip::playing || rideclip::waiting ||
+        (can_replay && ((raw_pad.buttons & kXBack) || rideclip::held(VK_F6) || rideclip::request.load()));
+    const bool arm=skateOwnsUp || replayInput || pm.active;
+    const bool cancel=(raw_pad.buttons&kXB) && !replayInput;
+    const bool guardUp=phone.tick(owned,raw_pad.buttons&kXDpadUp,gameOwns,cancel,arm);
+    if(guardUp)controls::suppress_phone();
+    static bool replayGuard=false;
+    if(replayGuard!=(guardUp && replayInput)){
+        replayGuard=guardUp && replayInput;
+        LOGI("Phone: replay input guard %s (Up %d, Create %d)",replayGuard?"on":"off",
+             int(bool(raw_pad.buttons&kXDpadUp)),int(bool(raw_pad.buttons&kXBack)));
     }
     // While the menu is open (and until the buttons are up after it closed) Skate gets a neutral pad.
     SvPad run_pad = pad;
@@ -5088,13 +5349,37 @@ void tick_body() {
        // until the marker return lands) and hide the real d-pad up from it otherwise.
         static ULONGLONG synth_until = 0;
         static bool prev_up = false;
+        static rideclip::MarkerTap markerTap;
+        const bool markerInput=!flight.on && p.skate==SkateState::active && !gameOwns && !rideclip::playing &&
+            !forge::wants_pad() && !skate_ui::menu_open() && (!pm.active || pm.marker_page);
+        const bool shortcut=markerTap.tick(raw_pad.buttons,markerInput,now);
+        if(markerInput && (markerTap.held || shortcut))
+            run_pad.buttons=static_cast<uint16_t>(run_pad.buttons & ~kXRShoulder);
         const bool up = (pad.buttons & kXLShoulder) && (pad.buttons & kXDpadUp) && !(pm.mask & kXDpadUp);  // padmenu: not on a list page
-        if (p.skate == SkateState::off || skate_ui::menu_open()) {
+        const bool jumpKey=rideclip::pressed(VK_F5);
+        if(forge::spot.valid && !flight.on && !rideclip::handed_off &&
+           ((allowFlight && jumpKey) || (markerInput && !bail::active() && (shortcut || (up&&!prev_up))))){
+            const auto mark=forge::spot;
+            auto& o=p.out;
+            flight={};
+            flight.on=flight.leaving=true;
+            flight.az=flight.facing=mark.yaw;
+            flight.tilt=-.2f;
+            flight.origin=o.skater_position;
+            o.board_position.x+=mark.x-flight.origin.x;
+            o.board_position.y+=mark.y-flight.origin.y;
+            o.board_position.z+=mark.z-flight.origin.z;
+            o.skater_position={mark.x,mark.y,mark.z};
+            flight.move(o,0);
+            rideclip::visual=rideclip::capturing=false;
+        }
+        if (flight.on || p.skate == SkateState::off || skate_ui::menu_open() || rideclip::playing || gameOwns) {
             synth_until = 0;
-        } else if (up && !prev_up && !synth_until) {
+        } else if ((shortcut || (up && !prev_up)) && !synth_until) {
             synth_until = now + static_cast<ULONGLONG>(p.cfg.goto_hold_ms);
             g_goto_teleported = false;
-            LOGI("chord: LB + up tap -> go to marker (runtime fed LB + up for up to %d ms)", p.cfg.goto_hold_ms);
+            LOGI("chord: LB + %s tap -> go to marker (runtime hold %d ms, phone guard %d, armed %d)",shortcut?"RB":"up",
+                 p.cfg.goto_hold_ms,guardUp?1:0,arm?1:0);
         }
         prev_up = up;
         if (pad.buttons & kXLShoulder) run_pad.buttons = static_cast<uint16_t>(run_pad.buttons & ~kXDpadUp);  // up alone = gesture
@@ -5139,7 +5424,47 @@ void tick_body() {
     // bail #1 "aborted" at 7875 ms was this chord)
     if (r & kRStart) bail::cancel("the user started skating (LB + d-pad right / menu)", false);
     if (r & (kRStop | kRPark | kRHold)) bail::cancel("user stop / teleport / hold");  // 2026-12-09 bail handoff
-    if (r & kRStop) stop_skating("menu", true);  // 2026-12-09 lifecycle: the user's stop = put away
+    // Observe only user dismounts. Never intervene during bail, teleport or editor handoffs.
+    static rideclip::PhoneRecovery recovery;
+    static vise::NativeHandle recoveryPed{};
+    const bool rescueKey=rideclip::pressed(VK_F9);
+    const bool manualRescue=rescueKey && focused_pad && !vise_open && !game_pause &&
+        !photo_guard::live.active && !rideclip::handed_off && !forge::wants_pad() &&
+        !skate_ui::park_busy() && !bail::active() && !audio_out::game_paused();
+    if(manualRescue && p.skate!=SkateState::off) r|=kRStop;
+    const bool dismount=(r&kRStop) && p.skate!=SkateState::off && p.hold.held &&
+        same(p.hold.ped,player_ped()) && !photo_guard::live.active && !rideclip::handed_off;
+    if (r & kRStop) stop_skating("menu", true);
+    if(dismount || manualRescue){
+        recoveryPed=player_ped();
+        recovery.begin(now,manualRescue);
+    }
+    if(recovery.armed){
+        const auto ped=player_ped();
+        const bool safe=!(r&(kRStart|kRPark|kRHold)) && p.skate==SkateState::off &&
+            !p.hold.held && !p.guard.wait && !bail::active() && !forge::wants_pad() &&
+            !skate_ui::park_busy() && focused_pad && !vise_open && !audio_out::game_paused() &&
+            same(ped,recoveryPed) && !blocked(ped) && !frozen(ped) &&
+            !react::is_ragdoll(ped) && !react::getting_up(ped) &&
+            !ent_bool(0xE2EB7E2EB1B8BA6Cull,ped,"_IS_CELL_CAM_ACTIVE_FOR_PED");
+        if(safe && now-recovery.start<150)controls::suppress_phone();
+        bool phoneOpen=false;
+        if(safe && now>=recovery.due && !recovery.manual){
+            phoneOpen=ent_bool(0x7D0DA88AD501AD08ull,ped,"IS_PED_RUNNING_MOBILE_PHONE_TASK") ||
+                ent_bool(0x7030AF245D52AA90ull,ped,"_IS_PED_MOBILE_PHONE_ACTIVE");
+        }
+        const auto action=recovery.tick(now,safe,phoneOpen);
+        if(action==rideclip::PhoneRecovery::cancel){
+            controls::cancel_phone();
+            LOGI("Phone: active on dismount, requested Cancel");
+        } else if(action==rideclip::PhoneRecovery::reset){
+            bool accepted=false;
+            const bool called=react::request_ragdoll(ped,react::kRagdollRelax,16,16,accepted);
+            LOGI("Phone: %s short ragdoll request, called=%d accepted=%d",
+                recovery.manual?"F9":"still active after Cancel",int(called),int(accepted));
+        } else if(!recovery.armed && recovery.sent && safe)
+            LOGI("Phone: cleared after Cancel");
+    }  // 2026-12-09 lifecycle: the user's stop = put away
     if (r & kRStart) start_skating("user");
     if (r & kRPark) {  // 0.5.0: Teleport: skate park
         LOGI("park: teleport requested");
@@ -5170,7 +5495,9 @@ void tick_body() {
 
     {
         perf::Scope sc(perf::kSample);
-        sample_tick();
+        // Replay coordinates are historical. Do not start a new 65x65
+        // terrain sample at the replay position.
+        if(!rideclip::playing || p.smp.st==SampleState::probing)sample_tick();
     }
     hold_tick();
     {
@@ -5228,7 +5555,7 @@ void tick_body() {
     bonewatch::tick(pin.skating);  // 2026-12-09 bone watch (debug row only)
         lean_note(pin.skating, lp1 - lp0, perf::now() - lp1);  // 2026-12-09 lean: one cost line every 5 s
     }
-    {  // 0.4.0 world collision: walls (static, joined to the heightfield push) and cars / peds (dynamic bodies)
+    {  // live world collision
         if (r & kRWorldStats) {
             walls::log_stats("menu");
             fine::log_stats("menu");
@@ -5246,7 +5573,6 @@ void tick_body() {
         rt_verbose_tick();  // 0.8.0: debug toggle (default off)
         world_coll_tick();  // 2026-12-09 (user): Debug body / deck collision switches
         cam_type_tick();    // 2026-12-10 (user): camera Low / High
-        air_limit_tick();   // 2026-12-14 (user): no 5 s air reset (jump boost)
         stance_tick();      // 2026-12-10 (user): regular / goofy
         push_poll();  // 2026-12-09 clearfast: a push whose clearance ran on the job thread
         if (r & kRBake) bake::request_bake();
@@ -5333,12 +5659,13 @@ void tick_body() {
     }
     {
         perf::Scope sc(perf::kBoard);
-        board::tick(p.skate == SkateState::active && p.run.live() ? &p.out : nullptr, p.run.mod,
+        board::tick(p.skate == SkateState::active && p.run.live() ? (rideclip::visual ? &rideclip::display.out : &p.out) : nullptr, p.run.mod,
                     p.run.live() ? p.run.rt : nullptr);
     }
     {
         perf::Scope sc(perf::kAudio);
-        audio_out::tick(p.skate == SkateState::active && p.run.live(), p.run.live(),
+        rideclip::soundtrack(rideclip::playing && (vise_open || game_pause || !rideclip::focused()));
+        audio_out::tick(!photo_guard::live.active && p.skate == SkateState::active && p.run.live(), p.run.live(),
                         p.skate == SkateState::active && p.run.live() ? &p.out : nullptr);
     }
     {  // 0.7.0 d-pad legend (hud_overlay.cpp); the 0.5.0 hint box only when legend=hint or the overlay failed.
@@ -5356,18 +5683,101 @@ void tick_body() {
                             blocked(player_ped()) == nullptr;
         }
         li.marker_dist = li.riding ? marker::distance_from(p.out.skater_position) : -1.0f;
+        li.sonyKeys=rideprefs::icons==1 || (!rideprefs::icons && p.pad.sony);
+        li.replayReady=can_replay && !rideclip::playing && rideclip::count>=2;
+        li.flightReady=allowFlight && !flight.on;
         li.marker_places = marker::place_count();
         li.marker_doubtful = marker::last_place_doubtful();
+        if(li.riding && forge::spot.valid){
+            li.marker_dist=std::hypot(p.out.skater_position.x-forge::spot.x,p.out.skater_position.y-forge::spot.y);
+            if(!li.marker_places)li.marker_places=1;
+            li.marker_doubtful=false;
+        }
         quickmenu::legend(li);  // 2026-12-09 quickmenu: page title + face slots above the d-pad rows
         pad_menu::legend(li);   // 2026-12-09 padmenu: the card (tabs, list page rows); off = the old legend
         forge::legend(li);      // 2026-12-09 forge: the editor's card replaces it while the editor runs
+        if(flight.on && !vise_open && !game_pause && !li.card.on && !li.editor){
+            auto& card=li.card;
+            card.on=card.list=card.sticky=true;
+            std::snprintf(card.title,sizeof(card.title),"NOCLIP    %s",flight.leaving?"Returning to board":li.sonyKeys?"R1 + R3   Resume":"RB + RS   Resume");
+            std::snprintf(card.rows[0].text,sizeof(card.rows[0].text),li.sonyKeys?"LS Move   RS Look   L2 / R2 Down / Up":"LS Move   RS Look   LT / RT Down / Up");
+            std::snprintf(card.rows[1].text,sizeof(card.rows[1].text),li.sonyKeys?"Hold Cross for speed":"Hold A for speed");
+            card.nrows=2;
+        }
+        if(!vise_open && !rideclip::handed_off && rideclip::playing && rideclip::show && !li.card.on && !li.editor){
+            auto& card=li.card;
+            card.on=card.list=card.sticky=true;
+            const float start=rideclip::buffer[rideclip::first()].time;
+            const auto& track=rideclip::film;
+            float duration=std::max(.001f,rideclip::buffer[rideclip::last()].time-start);
+            card.playhead=(rideclip::cursor-start)/duration;
+            card.markCount=track.n;
+            for(int j=0;j<track.n;++j)card.marks[j]=(track.keys[j].t-start)/duration;
+            const char* modes[]={"FOLLOW","FREE","TRIPOD","PATH"};
+            std::snprintf(card.title,sizeof(card.title),"%s   %s    %.2f / %.1fs    %s  %.2fx",
+                track.editing?"KEYS":"REPLAY",modes[track.mode],
+                rideclip::cursor-start,rideclip::buffer[rideclip::last()].time-start,
+                rideclip::scrubbing?"Seek":rideclip::paused ? "Paused" : "Play",rideclip::rate);
+            const bool ps=rideprefs::icons==1 || (!rideprefs::icons && p.pad.sony);
+            auto row=[&](const char* text,int face=0){
+                if(card.nrows>=std::size(card.rows))return;
+                auto& item=card.rows[card.nrows++];
+                item.replay_button=static_cast<int8_t>(ps?face:-face);
+                std::snprintf(item.text,48,"%s",text);
+            };
+            int here=track.match(rideclip::cursor);
+            if(rideclip::pad.connected && !rideclip::keyboardUI){
+                row(rideclip::paused?"Play":"Pause",1);
+                row("Scrub back / forward",6);
+                if(!track.editing) row("Edit keyframes",5);
+                if(track.editing){
+                    row(track.full?"Full - delete a key":here>=0?"Update this key":"Add keyframe",7);
+                    if(here>=0 || track.undo)row(here>=0?"Delete key":"Undo delete",8);
+                    if(track.n)row("Previous / next key",9);
+                    if(track.mode==1)row("Hide HUD for D-pad framing",14);
+                    row(here>=0?"Change key speed":"Add key with new speed",4);
+                    if(track.n)row(track.mode==3?"Return to free camera":track.n>1?"Play path from start":"View saved camera",3);
+                    if(track.n>1)row(track.curve==0?"Curve   Flow":track.curve==1?"Curve   Linear":"Curve   Ease",10);
+                    if(track.n>1)row(track.track?"Track skater   On":"Track skater   Off",11);
+                    std::snprintf(card.hint,sizeof(card.hint),"%d / 32 keys    %s    %s  Done",track.n,
+                        here>=0?"On key":"Between keys",ps?"Circle":"B");
+                }else{
+                    row(track.active(rideclip::cursor)<0?"Playback speed":"Change active key speed",4);
+                    row(track.mode==0?"Free camera":track.mode==1?"Tripod":track.mode==2 && track.n?"Keyframe path":"Follow skater",3);
+                    row("Tap frame / hold to jog",12);
+                    if(track.mode==1)row("Raise / lower camera",13);
+                    if(track.mode==1 || track.mode==2)row("Zoom out / in",9);
+                    row("Hide controls",14);
+                    row("Exit replay",2);
+                    std::snprintf(card.hint,sizeof(card.hint),"%s",track.mode==1?
+                        "Left stick  Move     Right stick  Look":"Light pull for precision   Full pull 6x");
+                }
+            } else {
+                row(rideclip::paused?"Space     Play        T     Speed":"Space     Pause      T     Speed");
+                row("LMB       Drag timeline   /   Shift fine");
+                row("Z  X       Step        Hold to jog");
+                row("RMB       Look        MMB   Zoom");
+                if(track.mode==1)row("WASD    Move       Q  E    Down / Up");
+                if(track.editing){
+                    row(here>=0?"R    Update key     F    Delete":track.undo?"R    Add key         F    Undo delete":"R    Add key");
+                    if(track.n)row("1  3    Jump keys    V    Preview");
+                    if(track.n>1)row(track.track?"G    Curve             Y    Tracking on":"G    Curve             Y    Tracking off");
+                    row("Tab    Done           H    Hide HUD");
+                    std::snprintf(card.hint,sizeof(card.hint),"%d / 32 keys    %s    %s    F6 Exit",track.n,here>=0?"On key":"Between",track.curve==0?"Flow":track.curve==1?"Linear":"Ease");
+                } else {
+                    row("C    Camera           Tab   Keyframes");
+                    row("H    Hide HUD       F6    Exit");
+                    std::snprintf(card.hint,sizeof(card.hint),"Drag anywhere to scrub   /   Ctrl precise");
+                }
+            }
+        }
         perf::Scope sc(perf::kLegend);
         skate_ui::hint_tick(hud_overlay::legend_tick(li));
     }
     {  // 2026-12-08 trick display (trick_hud.cpp): reads sv_get_score_state; the overlay thread draws it
         if (!p.run.live()) trick_hud::bind(nullptr, nullptr);
         const bool riding = p.skate == SkateState::active && p.run.live();
-        trick_hud::tick(riding, riding && audio_out::game_paused());
+        trick_hud::tick(riding && !flight.on && !rideclip::playing && !photo_guard::live.active, riding && audio_out::game_paused());
     }
     view_tick(player_ped());  // 0.8.0 collision view (timed as kView)
     perf::tick_end();
@@ -5423,6 +5833,10 @@ int ext_rows(int which, ExtRow* out, int max) {
     };
     auto req = [&](const char* t, Req r) { act(t, &on_action, reinterpret_cast<void*>(static_cast<uintptr_t>(r))); };
     if (which == 0) {
+        act("Instant replay / Return to ride", &rideprefs::replay);
+        act(rideprefs::levels[rideprefs::difficulty.load()], &rideprefs::level);
+        act(rideprefs::styles[rideprefs::style.load()], &rideprefs::change);
+        tog("Unlimited airtime", &rideprefs::airtime, &rideprefs::air_toggle);
         tog("Audio: Skate 3 sounds", &audio_out::enabled, &audio_out::menu_toggle);
         tog("World: walls + cars/peds", [] { return walls::enabled() || dynamic::enabled(); }, &on_world_toggle);
         tog("Hit reactions: peds + cars", [] { return react::peds_on() || react::cars_on(); }, &react::menu_toggle);
@@ -5467,8 +5881,10 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
         const size_t slash = dir.find_last_of(L"\\/");
         p->bin_dir = slash == std::wstring::npos ? dir : dir.substr(0, slash);
         p->ini_path = dir + L"\\vise-skate.ini";
+        rideprefs::load(p->ini_path.c_str());
         bool found = false;
         p->cfg = load_config(p->ini_path, p->bin_dir, found);
+        native_ride::remember();
         pose::init(p->ini_path, dir + L"\\skate", [](bool warn, const char* t) {
             logf(warn ? VISE_LOG_WARN : VISE_LOG_INFO, "%s", t);
         });
@@ -5568,6 +5984,7 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host) {
         // 2026-12-09 audit: the tick goes first, so no tick can run against a subsystem already shut down.
         const vise_host_api_v1* h = host ? host : p->host;
         if (h && vise_handle_valid(p->tick)) vise::Host(h).unregister_tick(p->tick);
+        editor_mouse::stop();
         forge::shutdown();  // 2026-12-09 forge: logs if the editor was up (no natives at unload)
         ramps::shutdown();  // 2026-12-09 ramps: logs the entities left (no natives at unload)
         board::shutdown();

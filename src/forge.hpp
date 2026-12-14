@@ -25,6 +25,9 @@
 #include <string>
 
 namespace forge {
+// Script thread only. Survives leaving the editor and restarting a ride.
+struct Spot { bool valid=false; float x=0,y=0,z=0,yaw=0; };
+inline Spot spot{};
 
 // Plugin entry (no natives): ini block "2026-12-09 forge".
 void init(const vise_host_api_v1* host, const std::wstring& ini_path);
@@ -44,6 +47,7 @@ bool enter_pending();
 struct TickIn {
     vise::NativeHandle ped{};
     SvPad pad{};
+    bool sony=false;
     bool skating = false;      // skate state not off
     bool player_free = false;  // blocked(ped) == nullptr (no cutscene / vehicle / ragdoll)
     float dt = 0.016f;

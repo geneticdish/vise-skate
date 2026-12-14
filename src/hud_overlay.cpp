@@ -1,6 +1,7 @@
 // vise-skate: the small d-pad legend window. See hud_overlay.hpp and PORT.md section 17.
 
 #include "hud_overlay.hpp"
+#include "editor_mouse.hpp"
 #include "trick_hud.hpp"
 #include "log_panel.hpp"  // 2026-12-08: log panel (PORT.md section 25)
 #include "bake_panel.hpp"  // 2026-12-08: bake progress panel (PORT.md section 23)
@@ -48,7 +49,7 @@ constexpr size_t kMaxQueuedLogs = 200;
 enum Arm : uint8_t { kUp = 0, kDown = 1, kLeft = 2, kRight = 3,
                      kFaceA = 4, kFaceB = 5, kFaceX = 6, kFaceY = 7, kTitle = 8,  // 2026-12-09 quickmenu: face slots, title
                      kItem = 9, kHint = 10,  // 2026-12-09 padmenu: card list row (check box column), dim hint row
-                     kStickL = 11, kStickR = 12 };  // 2026-12-10: L3 / R3 slots (drawn like a face button)
+                     kStickL = 11, kStickR = 12, kReturnTap=13, kEmergency=14, kReplayKey=15, kFlightKey=16 };  // 2026-12-10: L3 / R3 slots (drawn like a face button)
 bool face_arm(int a) { return (a >= kFaceA && a <= kFaceY) || a == kStickL || a == kStickR; }
 const wchar_t* face_label(int a) {
     static const wchar_t* const kAbxy[] = {L"A", L"B", L"X", L"Y"};
@@ -59,6 +60,7 @@ Arm glyph_arm(char g) {
 }
 
 struct Row {
+    int8_t replay_button=0;
     Arm arm = kUp;
     char text[48] = {};
     float bar = -1.0f;  // 2026-12-09 quickmenu: own bar (cooldown / armed), -1 none
@@ -71,6 +73,8 @@ constexpr int kMaxRows = 16;  // 2026-12-09 quickmenu: was 4; padmenu: 16 (title
 constexpr int kMaxTabs = 8;   // 2026-12-09 padmenu: page tabs along the panel's bottom edge
 
 struct Frame {
+        float playhead=-1, marks[32]{};
+        int markCount=0;
     bool visible = false;
     uint8_t nrows = 0;
     Row rows[kMaxRows]{};
@@ -100,17 +104,19 @@ struct Frame {
     char preview[32] = {};
     // 2026-12-09 forge2: park editor layout: rows = the palette (fixed height, scrolled to keep `highlight` visible),
     // side = the floating legend card right of it (status, face buttons, hints)
-    bool ed = false;
+    bool ed = false, edKeys=false, edSony=false, edGround=false, edTools=false;
     uint8_t side_n = 0;
     Row side[8]{};
 };
 
 bool same(const Frame& a, const Frame& b) {
+    if(a.playhead!=b.playhead || a.markCount!=b.markCount ||
+       !std::equal(a.marks,a.marks+a.markCount,b.marks))return false;
     if (a.visible != b.visible || a.nrows != b.nrows || a.highlight != b.highlight || a.progress_row != b.progress_row ||
         a.flash_row != b.flash_row || a.flash_bad != b.flash_bad || std::fabs(a.progress - b.progress) > 0.004f ||
         a.ntabs != b.ntabs || a.tab_cur != b.tab_cur || a.mode != b.mode || a.bar_arm != b.bar_arm ||
         a.bar_lit != b.bar_lit || std::strcmp(a.bar_text, b.bar_text) != 0 || a.tab_glyph != b.tab_glyph ||
-        a.tab_lit != b.tab_lit || a.tab_arm != b.tab_arm || std::strcmp(a.preview, b.preview) != 0 || a.ed != b.ed ||
+        a.tab_lit != b.tab_lit || a.tab_arm != b.tab_arm || std::strcmp(a.preview, b.preview) != 0 || a.ed != b.ed || a.edKeys!=b.edKeys || a.edGround!=b.edGround || a.edTools!=b.edTools || a.edSony!=b.edSony ||
         a.side_n != b.side_n)
         return false;
     for (int i = 0; i < a.side_n && i < 8; ++i)  // 2026-12-09 forge2
@@ -118,7 +124,7 @@ bool same(const Frame& a, const Frame& b) {
             a.side[i].dim != b.side[i].dim || a.side[i].cur != b.side[i].cur)
             return false;
     for (int i = 0; i < a.nrows; ++i)
-        if (a.rows[i].arm != b.rows[i].arm || std::strcmp(a.rows[i].text, b.rows[i].text) != 0 ||
+        if (a.rows[i].replay_button!=b.rows[i].replay_button || a.rows[i].arm != b.rows[i].arm || std::strcmp(a.rows[i].text, b.rows[i].text) != 0 ||
             a.rows[i].dim != b.rows[i].dim || a.rows[i].check != b.rows[i].check || a.rows[i].cur != b.rows[i].cur ||
             std::fabs(a.rows[i].bar - b.rows[i].bar) > 0.004f)
             return false;
@@ -384,8 +390,9 @@ LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
 struct Rgb {
     float r, g, b;
 };
-constexpr Rgb kPanel{0.06f, 0.06f, 0.08f}, kBand{0.22f, 0.22f, 0.26f}, kArmOff{0.42f, 0.42f, 0.46f},
-              kArmOwn{0.92f, 0.92f, 0.94f}, kAccent{1.0f, 0.78f, 0.18f}, kGood{0.45f, 0.92f, 0.45f},
+constexpr Rgb kSurf{.24f,.94f,.91f}, kRose{1.f,.28f,.58f}, kNight{.045f,.055f,.125f};
+constexpr Rgb kPanel{0.024f, 0.045f, 0.055f}, kBand{0.06f, 0.26f, 0.30f}, kArmOff{0.42f, 0.42f, 0.46f},
+              kArmOwn{0.92f, 0.92f, 0.94f}, kAccent{0.79f, 1.f, 0.14f}, kGood{0.45f, 0.92f, 0.45f},
               kBad{1.0f, 0.45f, 0.35f}, kText{0.96f, 0.96f, 0.96f}, kTrack{0.30f, 0.30f, 0.34f};
 
 struct Canvas {
@@ -631,6 +638,36 @@ void face(Canvas& cv, float cx, float cy, float sz, Arm a, bool lit, bool dim) {
     cv.rrect(cx - r, cy - r, cx + r, cy + r, r, c, dim ? 0.45f : 1.0f);
 }
 
+// Scalable line art on the overlay canvas, independent of installed symbol fonts.
+void ps_button(Canvas& cv,float x,float y,float size,int button){
+    const float radius=size*.49f;
+    cv.rrect(x-radius,y-radius,x+radius,y+radius,radius,{.09f,.11f,.15f},1.f);
+    const Rgb ink[]={{.50f,.77f,1.f},{1.f,.48f,.44f},{1.f,.61f,.83f},{.35f,.95f,.79f}};
+    const float w=std::max(1.4f,size*.084f);
+    auto segment=[&](float ax,float ay,float bx,float by){
+        int n=int(std::ceil(size*1.6f));
+        for(int i=0;i<=n;i++){
+            float t=float(i)/n;
+            float px=x+size*(ax+(bx-ax)*t),py=y+size*(ay+(by-ay)*t);
+            cv.rrect(px-w*.5f,py-w*.5f,px+w*.5f,py+w*.5f,w*.5f,ink[button-1],1.f);
+        }
+    };
+    switch(button){
+        case 1:segment(-.22f,-.22f,.22f,.22f);segment(-.22f,.22f,.22f,-.22f);break;
+        case 2:{
+            float r=size*.29f;
+            cv.rrect(x-r,y-r,x+r,y+r,r,ink[1],1.f); r-=w;
+            cv.rrect(x-r,y-r,x+r,y+r,r,{.09f,.11f,.15f},1.f);break;
+        }
+        case 3:{
+            float r=size*.25f;
+            cv.rrect(x-r,y-r,x+r,y+r,1.f,ink[2],1.f); r-=w;
+            cv.rrect(x-r,y-r,x+r,y+r,.5f,{.09f,.11f,.15f},1.f);break;
+        }
+        case 4:segment(0,-.30f,.28f,.20f);segment(.28f,.20f,-.28f,.20f);segment(-.28f,.20f,0,-.30f);break;
+    }
+}
+
 struct Gdi {
     HDC screen = nullptr;
     HDC cv_dc = nullptr, mask_dc = nullptr;
@@ -673,7 +710,7 @@ struct Gdi {
     }
     bool ensure_font(int px) {
         if (font && font_px == px) return true;
-        HFONT f = CreateFontW(-px, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+        HFONT f = CreateFontW(-px, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
                               CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
         if (!f) return false;
         HGDIOBJ old = SelectObject(mask_dc, f);
@@ -770,7 +807,7 @@ Layout measure(Gdi& g, const Frame& f, float s, int client_w) {
         int lw = 0;
         if (g.ensure_font(L.font_px))
             for (int i = 0; i < f.nrows; ++i) lw = std::max(lw, text_w(g, f.rows[i].text));
-        L.w = static_cast<int>(std::ceil(L.pad * 2 + lw + L.gap + L.glyph));
+        L.w = static_cast<int>(std::ceil(L.pad * 2 + lw + L.gap + 102*s));
         L.h = static_cast<int>(std::ceil(L.pad * 2 + L.rowh * std::max<int>(1, f.nrows)));
         L.rows_y = L.pad;
         return L;
@@ -778,7 +815,16 @@ Layout measure(Gdi& g, const Frame& f, float s, int client_w) {
     if (f.mode == kModeMenu) {  // 2026-12-11 lb-menu: the skate menu: no slot box, half the screen wide, fixed height
         L.w = std::max(static_cast<int>(std::lround(client_w * 0.5f)), static_cast<int>(std::lround(200 * s)));
         L.h = static_cast<int>(std::round(S().editor_h.load() * s));
-        L.body_h = static_cast<float>(L.h);
+        if(f.playhead>=0){
+            int content = 0;
+            for(int j=0;j<f.nrows;++j)
+                content = std::max(content,text_w(g,f.rows[j].text)+int((f.rows[j].replay_button?76:24)*s));
+            L.w = std::min(client_w, std::max(int(318*s),int(2*L.pad)+content));
+            L.glyph=18*s;
+            L.rowh=24*s;
+            L.h=int(std::ceil(2*L.pad+L.rowh*f.nrows+18*s));
+        }
+        L.body_h = static_cast<float>(L.h) - (f.playhead>=0 ? 14*s : 0);
         const int fit = std::max(1, static_cast<int>((L.body_h - 2 * L.pad) / L.rowh));
         L.nvis = std::min<int>(fit, f.nrows);
         L.row0 = std::clamp((f.highlight >= 0 ? f.highlight : 0) - L.nvis / 2, 0, std::max(0, f.nrows - L.nvis));
@@ -876,6 +922,7 @@ Layout measure(Gdi& g, const Frame& f, float s, int client_w) {
             if (f.side_n) {
                 L.side_x = L.main_w + std::round(8 * s);
                 L.side_w = std::max(std::ceil(L.pad * 2 + stw + 2 * s), std::round(150 * s));
+                if (f.ed) L.side_x = std::max(L.side_x, std::floor(client_w*.97f-L.side_w));
                 L.side_h = std::min(static_cast<float>(L.h), std::ceil(L.pad * 2 + L.rowh * f.side_n));
                 L.w = static_cast<int>(std::ceil(L.side_x + L.side_w));
             } else {
@@ -987,10 +1034,37 @@ bool render(Gdi& g, const Frame& f, const Layout& L, const Anim& an = Anim{}) {
         for (int i = 0; i < f.nrows; ++i) {  // glyph shapes (a dark halo first so they read over any scene)
             const float cy = L.rows_y + L.rowh * i + L.rowh * 0.5f;
             const Row& r = f.rows[i];
+            if(r.arm==kTitle){
+                cv.rrect(L.pad,cy+13*s,W-L.pad,cy+15*s,s,kSurf,.8f);
+                continue;
+            }
+            if(r.arm>=kReturnTap){
+                const bool pair=r.arm==kEmergency || r.arm==kFlightKey;
+                auto cap=[&](float center,const wchar_t* label,bool stick){
+                    SIZE size{};
+                    const int len=int(wcslen(label));
+                    GetTextExtentPoint32W(g.mask_dc,label,len,&size);
+                    float half=std::max(18*s,size.cx*.5f+5*s);
+                    cv.rrect(center-half,cy-13*s,center+half,cy+13*s,stick?13*s:5*s,kNight,.92f);
+                    TextOutW(g.mask_dc,int(center-size.cx*.5f),int(cy-tm.tmHeight*.5f),label,len);
+                };
+                if(r.arm==kReplayKey)cap(gx-28*s,f.edSony?L"Create":L"View",false);
+                else cap(gx-(pair?62:7)*s,f.edSony?L"R1":L"RB",false);
+                if(pair){
+                    TextOutW(g.mask_dc,int(gx-40*s),int(cy-tm.tmHeight*.5f),L"+",1);
+                    if(r.arm==kFlightKey)cap(gx-7*s,f.edSony?L"R3":L"RS",true);
+                    else if(f.edSony)ps_button(cv,gx,cy,L.glyph,2);
+                    else face(cv,gx,cy,L.glyph,kFaceB,false,r.dim);
+                }
+                continue;
+            }
             if (face_arm(r.arm)) {
                 cv.rrect(gx - L.glyph * 0.5f - halo, cy - L.glyph * 0.5f - halo, gx + L.glyph * 0.5f + halo,
                          cy + L.glyph * 0.5f + halo, L.glyph * 0.5f + halo, kBlack, 0.55f);
-                face(cv, gx, cy, L.glyph, r.arm, false, r.dim);
+                if(f.edSony && r.arm<=kFaceY)ps_button(cv,gx,cy,L.glyph,1+int(r.arm)-int(kFaceA));
+                else if(r.arm==kStickL || r.arm==kStickR)
+                    cv.rrect(gx-16*s,cy-13*s,gx+16*s,cy+13*s,13*s,kNight,.95f);
+                else face(cv, gx, cy, L.glyph, r.arm, false, r.dim);
             } else {
                 const float hw = L.glyph * 0.19f + halo, hl = L.glyph * 0.5f + halo;
                 cv.rrect(gx - hw, cy - hl, gx + hw, cy + hl, 2 * s, kBlack, 0.55f);
@@ -1034,15 +1108,19 @@ bool render(Gdi& g, const Frame& f, const Layout& L, const Anim& an = Anim{}) {
             }
         for (int y = 0; y < H; ++y) {
             const int row = static_cast<int>((y - L.rows_y) / L.rowh);
-            const Rgb ink = row >= 0 && row < f.nrows && f.rows[row].dim ? kGreyInk : kWhiteInk;
+            const Rgb ink = row>=0 && row<f.nrows && f.rows[row].arm==kTitle?kSurf:
+                row >= 0 && row < f.nrows && f.rows[row].dim ? kGreyInk : kWhiteInk;
             for (int x = 0; x < W; ++x)
                 if (const uint8_t c = cov[static_cast<size_t>(y) * W + x]) cv.over(x, y, ink, c / 255.0f);
         }
         // the letters on the face / stick glyphs (A, X, B, L3, R3), on top of the shapes, no outline
         std::memset(g.mask_bits, 0, static_cast<size_t>(W) * static_cast<size_t>(H) * 4u);
         for (int i = 0; i < f.nrows; ++i) {
-            if (!face_arm(f.rows[i].arm)) continue;
-            const wchar_t* letter = face_label(f.rows[i].arm);
+            const Arm a=f.rows[i].arm;
+            if(!face_arm(a) && !(a==kEmergency && !f.edSony))continue;
+            if(f.edSony && a>=kFaceA && a<=kFaceY)continue;
+            const wchar_t* letter=a==kEmergency?L"B":!f.edSony && a==kStickL?L"LS":
+                !f.edSony && a==kStickR?L"RS":face_label(a);
             const int ln = static_cast<int>(wcslen(letter));
             SIZE lsz{};
             GetTextExtentPoint32W(g.mask_dc, letter, ln, &lsz);
@@ -1097,7 +1175,27 @@ bool render(Gdi& g, const Frame& f, const Layout& L, const Anim& an = Anim{}) {
         TextOutW(g.mask_dc, static_cast<int>(std::lround(lx)), static_cast<int>(std::lround(bar_cy - tm.tmHeight * 0.5f)),
                  lab.c_str(), static_cast<int>(lab.size()));
     } else {
-        cv.rrect(0.5f, 0.5f, L.w - 0.5f, L.h - 0.5f, f.mode == kModeMenu ? std::round(S().card_radius * s) : 7 * s, kPanel, 0.72f);
+        cv.rrect(0.5f, 0.5f, L.w - 0.5f, L.h - 0.5f, f.mode == kModeMenu ? std::round(S().card_radius * s) : 7 * s, f.playhead>=0?kNight:kPanel, 0.88f);
+        if(f.mode==kModeMenu){
+            float left=L.pad,right=L.w-L.pad;
+            cv.rrect(left,3*s,left+std::min(90*s,(right-left)*.4f),6*s,s,f.playhead>=0?kSurf:kAccent,1);
+            for(int j=0;j<3;++j)
+                cv.rrect(right-(j*11+9)*s,3*s,right-j*11*s,6*s,s,f.playhead>=0?kRose:kBand,1);
+            if(f.playhead>=0){
+                float cy=L.h-9*s,cur=left+(right-left)*f.playhead;
+                for(int j=0;j<=20;++j){
+                    const float x=left+(right-left)*j/20.f;
+                    cv.rrect(x-.6f*s,cy-(j%5?4:6)*s,x+.6f*s,cy+4*s,.4f*s,kArmOwn,.48f);
+                }
+                cv.rrect(left,cy-2*s,right,cy+2*s,s,kBand,1);
+                if(cur>left)cv.rrect(left,cy-2*s,cur,cy+2*s,s,kRose,1);
+                for(int j=0;j<f.markCount;++j){
+                    float at=left+(right-left)*f.marks[j];
+                    cv.rrect(at-2*s,cy-5*s,at+2*s,cy+5*s,s,kSurf,1);
+                }
+                cv.rrect(cur-2*s,cy-7*s,cur+2*s,cy+7*s,2*s,kText,1);
+            }
+        }
     }
     const float sb_x0 = L.ox, sb_w = (L.main_w > 0 ? L.main_w : L.w) - L.ox;  // the panel's left edge / width
     const int row0 = L.row0, row1 = L.cols == 2 ? f.nrows : L.nvis >= 0 ? L.row0 + L.nvis : f.nrows;  // forge2: scroll
@@ -1122,7 +1220,45 @@ bool render(Gdi& g, const Frame& f, const Layout& L, const Anim& an = Anim{}) {
             const float rr = L.glyph * 0.36f, bx = px0 + L.pad * 0.5f;
             if (hl) cv.rrect(bx, y0 + 3 * s, bx + 2.5f * s, y0 + L.rowh - 3 * s, 1.2f * s, kAccent, 1.0f);
             const int sw = f.rows[i].swatch;
-            if (f.rows[i].check >= 0 && sw >= 0 && sw < kViewColours) {  // 2026-12-09 debuglegend: legend swatch
+            const int button=f.rows[i].replay_button;
+            if(f.playhead>=0 && !button){
+                tx=px0+L.pad+9*s;
+                cv.rrect(px0+L.pad,cy-3*s,px0+L.pad+3*s,cy+3*s,s,i<=2?kRose:kSurf,.85f);
+            }
+            if(button)tx=px0+L.pad+72*s;
+            if(std::abs(button)>=5){
+                const int code=std::abs(button);
+                const bool sony=button>0;
+                float start=px0+L.pad;
+                if(code==7 || code==8 || code==9 || code==13){
+                    Arm first=code==9?kLeft:code==8?kDown:kUp;
+                    dpad(cv,gx,cy,L.glyph,first,kSurf);
+                    if(code==9 || code==13)dpad(cv,gx+24*s,cy,L.glyph,code==9?kRight:kDown,kSurf);
+                }else{
+                    auto cap=[&](float at,const wchar_t* label,bool stick){
+                        float w=30*s,h=10*s;
+                        cv.rrect(at,cy-h,at+w,cy+h,stick?h:4*s,kBand,1);
+                        SIZE sz{};
+                        GetTextExtentPoint32W(g.mask_dc,label,2,&sz);
+                        TextOutW(g.mask_dc,int(at+(w-sz.cx)*.5f),ty,label,2);
+                    };
+                    if(code==5 || code==14)cap(start,code==5?(sony?L"R3":L"RS"):(sony?L"L3":L"LS"),true);
+                    else{
+                        const bool trig=code==6;
+                        cap(start,trig?(sony?L"L2":L"LT"):code==11?(sony?L"R1":L"RB"):(sony?L"L1":L"LB"),false);
+                        if(trig || code==12)cap(start+33*s,trig?(sony?L"R2":L"RT"):(sony?L"R1":L"RB"),false);
+                    }
+                }
+            }
+            else if(button>0 && button<=4) ps_button(cv,gx,cy,L.glyph,button);
+            else if(button<0 && button>=-4){
+                Arm a=static_cast<Arm>(kFaceA-button-1);
+                face(cv,gx,cy,L.glyph,a,false,false);
+                SIZE sz{};
+                GetTextExtentPoint32W(g.mask_dc,face_label(a),1,&sz);
+                TextOutW(g.mask_dc,int(gx-sz.cx*.5f),ty,face_label(a),1);
+            }
+            else if (f.rows[i].check >= 0 && sw >= 0 && sw < kViewColours) {  // 2026-12-09 debuglegend: legend swatch
                 // the layer's view colour: filled when shown; a colour ring around a dark centre when hidden
                 const COLORREF c = kViewRgb[sw];
                 const Rgb lc{GetRValue(c) / 255.0f, GetGValue(c) / 255.0f, GetBValue(c) / 255.0f};
@@ -1166,6 +1302,54 @@ bool render(Gdi& g, const Frame& f, const Layout& L, const Anim& an = Anim{}) {
         cv.rrect(x0, t0 + (t1 - t0) * u0, x1, t0 + (t1 - t0) * u1, 1.5f * s, kArmOwn, 1.0f);
     }
     if (L.side_w > 0) {  // 2026-12-09 forge2: the floating legend card (own rounded panel, bottom-aligned)
+        if (f.ed) {
+            const float x = L.main_w+10*s, right=L.side_x-10*s;
+            const wchar_t* label=f.edKeys?
+                (f.edGround?L"F  Ground ON     M  Marker     RMB  Fly":L"F  Ground OFF     M  Marker     T / Y  Depth"):
+                f.edSony?(f.edGround?L"R3 + Square  Ground ON      R3 + Triangle  Marker":L"R3 + Square  Ground OFF      R3 + Triangle  Marker"):
+                (f.edGround?L"RS + X  Ground ON      RS + Y  Marker":L"RS + X  Ground OFF      RS + Y  Marker");
+            SIZE sz{};
+            int len=int(wcslen(label));
+            GetTextExtentPoint32W(g.mask_dc,label,len,&sz);
+            if(sz.cx+2*L.pad>right-x) {
+                label=f.edKeys?L"F   Snap    M   Marker":f.edSony?L"R3 + Square   Snap":L"RS + X   Snap";
+                len=int(wcslen(label));
+                GetTextExtentPoint32W(g.mask_dc,label,len,&sz);
+            }
+            if(sz.cx+2*L.pad<=right-x) {
+                cv.rrect(x,0,right,sz.cy+2*L.pad,5*s,kNight,.91f);
+                cv.rrect(x,0,x+4*s,sz.cy+2*L.pad,2*s,kRose,1);
+                TextOutW(g.mask_dc,int((x+right-sz.cx)/2),int(L.pad),label,len);
+                if(!f.edKeys){
+                    const float line=std::max(L.glyph+6*s,sz.cy+8*s);
+                    auto pair=[&](int row,const wchar_t* a,const wchar_t* b,const wchar_t* action){
+                        SIZE ts{};
+                        int n=int(wcslen(action));
+                        GetTextExtentPoint32W(g.mask_dc,action,n,&ts);
+                        const float w=ts.cx+92*s, left=(x+right-w)/2;
+                        const float cy=sz.cy+2*L.pad+4*s+line*(row+.5f);
+                        if(left<x || cy+line/2>L.h)return;
+                        cv.rrect(left,cy-line/2,left+w,cy+line/2,4*s,kNight,.89f);
+                        auto cap=[&](float cx,const wchar_t* name){
+                            SIZE t{};
+                            GetTextExtentPoint32W(g.mask_dc,name,2,&t);
+                            cv.rrect(cx-16*s,cy-line*.42f,cx+16*s,cy+line*.42f,row==1?line*.42f:4*s,kBand,1);
+                            TextOutW(g.mask_dc,int(cx-t.cx/2),int(cy-t.cy/2),name,2);
+                        };
+                        if(row<2){cap(left+22*s,a);cap(left+58*s,b);}
+                        else{
+                            dpad(cv,left+22*s,cy,L.glyph,row==2?kUp:kLeft,kSurf);
+                            dpad(cv,left+58*s,cy,L.glyph,row==2?kDown:kRight,kSurf);
+                        }
+                        TextOutW(g.mask_dc,int(left+80*s),int(cy-ts.cy/2),action,n);
+                    };
+                    pair(0,f.edSony?L"L1":L"LB",f.edSony?L"R1":L"RB",L"Rotate");
+                    pair(1,f.edSony?L"L3":L"LS",f.edSony?L"R3":L"RS",f.edTools?L"Fit / Tools":L"Fast or axis / Tools");
+                    pair(2,nullptr,nullptr,f.edTools?L"Scale":L"Piece");
+                    pair(3,nullptr,nullptr,f.edTools?L"Free depth":L"Category");
+                }
+            }
+        }
         const float sx = L.side_x, sy = L.h - L.side_h, r = std::min(std::round(S().card_radius * s), L.side_h * 0.5f);
         cv.rrect(sx, sy, sx + L.side_w, static_cast<float>(L.h), r, kPanel, 0.72f);
         for (int k = 0; k < f.side_n && k < 8; ++k) {
@@ -1176,6 +1360,8 @@ bool render(Gdi& g, const Frame& f, const Layout& L, const Anim& an = Anim{}) {
             float tx = sx + L.pad + L.glyph + L.gap;
             if (no_glyph(arm)) {
                 tx = sx + L.pad;
+            } else if(f.edSony && arm>=kFaceA && arm<=kFaceY){
+                ps_button(cv,gx,cy,L.glyph,1+int(arm)-int(kFaceA));
             } else if (face_arm(arm)) {
                 face(cv, gx, cy, L.glyph, arm, false, f.side[k].dim);
                 const wchar_t* letter = face_label(arm);
@@ -1222,10 +1408,12 @@ bool render(Gdi& g, const Frame& f, const Layout& L, const Anim& an = Anim{}) {
         if (cov) {  // 2026-12-09 quickmenu: dimmed rows get faint text (padmenu: + hint rows, tabs but the current one)
             const float py = static_cast<float>(i / static_cast<size_t>(L.w));
             const float px = static_cast<float>(i % static_cast<size_t>(L.w));
-            if (L.side_w > 0 && px >= L.side_x) {  // 2026-12-09 forge2: side card rows: hints dim, cur green
+            if (f.playhead>=0 && py < L.rows_y+L.rowh) ink = kSurf;
+            else if (L.side_w > 0 && px >= L.side_x) {  // 2026-12-09 forge2: side card rows: hints dim, cur green
                 const int row = static_cast<int>((py - (L.h - L.side_h) - L.pad) / L.rowh);
                 if (row >= 0 && row < f.side_n && row < 8) {
-                    if (f.side[row].dim || f.side[row].arm == kHint) cov = static_cast<uint8_t>(cov * 2 / 5);
+                    if (f.side[row].dim || f.side[row].arm == kHint) cov = static_cast<uint8_t>(cov * 4 / 5);
+                    else if (f.ed && row==0) ink=kSurf;
                     else if (f.side[row].cur) ink = kGood;
                 }
             } else if (f.ntabs && py >= L.tab_y && px >= L.tab_x0 - 1.0f) {  // cardstyle: the slot label (left of tab_x0) stays bright
@@ -1521,8 +1709,12 @@ void run() {
                 // 2026-12-11 lb-menu: the key list: bottom right (3 % from the right edge, 5 % above the bottom)
                 if (f.mode == kModeKeys) pos = {client.right - L.w - static_cast<LONG>(std::lround(0.03f * cw)),
                                                 client.bottom - L.h - static_cast<LONG>(std::lround(0.05f * ch))};
+                if (f.ed && L.side_w>0) pos = {client.left+(cw-L.w)/2,client.top+ch/40};
+                if (f.playhead>=0) pos = {client.left+cw/40,client.bottom-ch/20-L.h};
                 pos.x = std::clamp<LONG>(pos.x, client.left, std::max<LONG>(client.left, client.right - L.w));
                 pos.y = std::clamp<LONG>(pos.y, client.top, std::max<LONG>(client.top, client.bottom - L.h));
+                if(f.playhead>=0)
+                    editor_mouse::timeline.store({int(pos.x+L.pad),int(pos.x+L.w-L.pad),int(pos.y+L.h-9*sc),int(11*sc)});
                 const SIZE size{L.w, L.h};
                 // 2026-12-09 cardstyle4: open animation (see State::wslide_px): the wheel slot rises and fades in, its
                 // glyph fades in later; the skate card can rise too (legend_skate_slide_px, window position only)
@@ -2036,7 +2228,7 @@ void pos_format(char* out, size_t n) {
 // 2026-12-09 forge2: the park editor's Frame from LegendIn::Editor (also used by tools/card_render)
 void editor_frame(const LegendIn::Editor& ed, bool preview_on, Frame& f) {
     f.visible = true;
-    f.ed = true;
+    f.ed = true; f.edKeys=ed.keyboard; f.edSony=ed.sony; f.edGround=ed.ground; f.edTools=ed.tools;
     for (int i = 0; i < ed.nitems && i < 16; ++i)
         if (Row* r = set_row(f, kItem, ed.items[i].text)) {
             r->dim = ed.items[i].dim;
@@ -2056,7 +2248,7 @@ void editor_frame(const LegendIn::Editor& ed, bool preview_on, Frame& f) {
     side(kTitle, ed.axis, false);
     for (int i = 0; i < ed.nfaces && i < 4; ++i) {
         const LegendIn::QuickRow& q = ed.faces[i];
-        side(glyph_arm(q.glyph), q.text, q.dim);
+        side(q.glyph?glyph_arm(q.glyph):kTitle, q.text, q.dim);
     }
     side(kHint, ed.hint[0], true);
     side(kHint, ed.hint[1], true);
@@ -2157,9 +2349,12 @@ bool legend_tick(const LegendIn& in) {
         // 2026-12-11 lb-menu: no slot box / skateboard icon / bar; half the screen wide (kModeMenu)
         f.visible = true;
         mode = kModeMenu;
+        f.playhead=cd.playhead; f.markCount=cd.markCount;
+        std::copy_n(cd.marks,cd.markCount,f.marks);
         set_row(f, kTitle, cd.title);
         for (int i = 0; i < cd.nrows && i < static_cast<int>(std::size(cd.rows)); ++i)
             if (Row* r = set_row(f, kItem, cd.rows[i].text)) {
+                r->replay_button=cd.rows[i].replay_button;
                 r->check = cd.rows[i].check;
                 r->dim = cd.rows[i].dim;
                 r->cur = cd.rows[i].cur;
@@ -2176,14 +2371,19 @@ bool legend_tick(const LegendIn& in) {
         auto key_row = [&](Arm a, const char* text, bool dim) {
             if (Row* r = set_row(f, a, text)) r->dim = dim;
         };
+        f.edSony=in.sonyKeys;
+        key_row(kTitle,in.sonyKeys?"HOLD L1":"HOLD LB",false);
         for (int i = 0; i < in.quick_n && i < 5; ++i) {  // A X B L3 R3, from quickmenu.cpp (dim = grey)
             const LegendIn::QuickRow& q = in.quick_rows[i];
             key_row(glyph_arm(q.glyph), q.text, q.dim);
         }
-        key_row(kUp, "Go to marker", !in.riding);
+        key_row(kUp, "Return to marker", !in.riding);
         key_row(kDown, flash ? (s.flash_bad ? "Marker refused?" : "Marker placed") : "Place marker", !in.riding);
         key_row(arm_go, "Start / stop skating", !in.skate_on);
         key_row(arm_next, "Skate menu", false);
+        key_row(kTitle,in.sonyKeys?"RELEASE L1":"RELEASE LB",false);
+        key_row(kReplayKey,"Replay editor",!in.replayReady);
+        key_row(kFlightKey,"Noclip",!in.flightReady);
     }
     f.mode = static_cast<uint8_t>(mode);
     // 2026-12-09 cardstyle: while LB is what shows it, the window draws only after LB has been down legend_show_delay

@@ -50,6 +50,7 @@ bool enabled();
 // 0.7.0 (legend), tick only, after tick(): the game is paused / loading / faded (the same signals as the audio pause;
 // reuses this tick's reading when tick() made one, else reads them now: 3 natives + 4 guarded byte reads).
 bool game_paused();
+bool user_menu();
 
 // Plugin unload (no natives): stops the feeder (it releases the device on its own thread). Call before sv_destroy.
 void shutdown();

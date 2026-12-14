@@ -1,5 +1,6 @@
 // vise-skate: the gamepad card menu (2026-12-09 padmenu). See pad_menu.hpp and notes/2026-12-09-pad-menu.md.
 
+#include "ride_rates.hpp"
 #include "pad_menu.hpp"
 
 #include "aim_mark.hpp"  // 2026-12-09 dynobj: Review page cursor rows + mark as solid
@@ -43,10 +44,10 @@ constexpr uint16_t kNav = kXDpadUp | kXDpadDown | kXA | kXB | kXX | kXY;  // lis
 // 2026-12-09 (user): Review merged into Debug ("Mark aimed object" is Debug's last row)
 // 2026-12-11 menu-cleanup: kMarker = the LB-hold card (its only page); the rest are the skate menu's lists (kHome first)
 // 2026-12-11 lb-menu: no Ramps list (the park editor has them); Rails editor is a Debug sub-list
-enum Page : int { kMarker = 0, kHome, kBoards, kTeleport, kSettings, kDebug, kRailsEd, kDbgAB, kDbgTools, kPageCount };
+enum Page : int { kMarker = 0, kHome, kBoards, kTeleport, kSettings, kDebug, kRailsEd, kDbgAB, kDbgTools, kPhysics, kPageCount };
 constexpr const char* kPageName[kPageCount] = {"Marker", "Skate menu", "Boards", "Teleport", "Settings",
-                                               "Debug", "Rails editor", "A/B switches", "Logs and tools"};
-constexpr int parent(int page) { return page == kDbgAB || page == kDbgTools || page == kRailsEd ? kDebug : kHome; }
+                                               "Debug", "Rails editor", "A/B switches", "Logs and tools", "Physics"};
+constexpr int parent(int page) { if(page==kPhysics) return kSettings; return page == kDbgAB || page == kDbgTools || page == kRailsEd ? kDebug : kHome; }
 constexpr int ext_which(int page) { return page == kSettings ? 0 : page == kDbgAB ? 1 : 2; }  // pad_menu.hpp ext_rows
 
 constexpr int kMaxItems = 20;  // board groups / models are at most 12 (static_asserts there); Debug 19
@@ -54,6 +55,7 @@ constexpr int kVisible = 8;    // rows shown at once (the list scrolls with the 
 constexpr ULONGLONG kRepeatDelayMs = 400, kRepeatMs = 110, kFlashMs = 1800;
 
 enum class Kind : uint8_t {
+    rate,
     none,
     board_group,    // arg = group
     board_model,    // arg = model
@@ -110,7 +112,6 @@ struct State {
     const vise_host_api_v1* host = nullptr;
     bool on = true, gate_on_foot = true, vise_pages = true;
     bool latched = false, toggle_req = false;  // 2026-12-11 menu-cleanup: the static skate menu is up / asked for
-    bool hold_lb = false;  // 2026-12-11 menu-hold-lb: opened with LB held -> it closes when LB is released
     bool start_left = true;  // 2026-12-09 cardstyle2: ini pad_menu_start_dpad=left (default) | right (old map)
     ULONGLONG a_rep_next = 0;  // 2026-12-09 cardstyle2: A held on a Card position move row repeats
     // input
@@ -263,11 +264,22 @@ void build(List& l, int page, int level, bool view_on) {
             for (int i = 0; i < teleports::count(); ++i)  // 2026-12-10 (user): built-ins, then saved (B deletes)
                 add(l, Kind::tp, i, -1, "%s%s", teleports::name(i), teleports::user(i) ? "  (saved)" : "");
             break;
+        case kPhysics: {
+            std::snprintf(l.title,sizeof(l.title),"Physics");
+            std::snprintf(l.hint,sizeof(l.hint),"Left / Right adjust   A reset   B back");
+            for(int i=0;i<3;++i){
+                char text[48]; ride_rates::label(i,text);
+                add(l,Kind::rate,i,-1,"%s",text);
+            }
+            add(l,Kind::rate,3,-1,"Restore physics defaults");
+            break;
+        }
         case kSettings:  // 2026-12-11 menu-cleanup: Settings; level 1 = Card position (was under Debug)
         case kDebug: {
             if (page == kSettings && level == 0) {
                 std::snprintf(l.title, sizeof(l.title), "Settings");
                 std::snprintf(l.hint, sizeof(l.hint), "A toggle  < > change  B back");
+                add(l, Kind::open_page,kPhysics,-1,"Physics  >");
                 add(l, Kind::dbg_wipeouts, 0, -1, "Fall mode: %s", wipeouts_name());
                 add(l, Kind::boost, 0, -1, "Speed boost: %g m/s  < >", quickmenu::boost_mps(false));
                 add(l, Kind::boost, 1, -1, "Jump boost: %g m/s  < >", quickmenu::boost_mps(true));
@@ -351,6 +363,7 @@ Host activate(const Item& it, bool view_on) {
     State& s = S();
     ++s.picks;
     switch (it.kind) {
+        case Kind::rate: ride_rates::adjust(it.arg,0); return Host::none;
         case Kind::board_group: {
             s.board_group = it.arg;
             s.level[kBoards] = 1;
@@ -596,6 +609,7 @@ bool vise_pages() { return S().vise_pages; }
 bool start_left() { return S().start_left; }
 
 bool takes_menu() { return S().on && overlay_ok(); }
+void close_for_replay(){ S().toggle_req=false; close_menu("replay"); }
 void request_toggle() { S().toggle_req = true; }
 bool menu_wanted() { return S().latched || S().toggle_req; }
 int page() { return S().page; }
@@ -624,39 +638,31 @@ TickOut tick(const TickIn& in) {
     s.masked &= b;  // a masked button is Skate's again once released (even after LB went up)
     s.last_riding = in.riding;
     const bool lb = (b & kXLShoulder) != 0;
-    // 2026-12-11 menu-cleanup: the static skate menu. Opens when the player is free or the board is out; closes on B on
-    // the first list, a pick that leaves (teleport, editors), pause, a blocked player, or when the overlay can't draw.
-    // 2026-12-13 (user) menu-hold-lb: it is only drawn while LB is held. While skating, releasing LB hides it and keeps
-    // the place (list, level, selected row): the next LB press shows the same place. Off the board, releasing LB closes
-    // it. Leaving skate mode, or B on the first list, goes back to the key list. While skating the chord toggles: from the key list it opens the menu, from the menu it goes back to the key list.
+    // 2026-12-11 menu-cleanup: the static skate menu (stays up without LB). Opens when the player is free or the board
+    // is out; closes on the chord again, B on the first list, a pick that leaves (teleport, editors), pause, a blocked
+    // player, or when the overlay can't draw.
     const bool toggle = s.toggle_req;
     s.toggle_req = false;
     const bool menu_ok = s.on && overlay_ok() && !in.list_menu_open && !in.paused &&
                          (in.riding || in.board_out || in.on_foot_ok);
-    const bool skate_mode = in.riding || in.board_out;
     if (toggle && s.latched) {
-        // 2026-12-13 (user): skating: the chord = B out to the top = the key list, and the place is forgotten; off the
-        // board it does nothing
-        if (skate_mode) close_menu("the chord (back to the key list)");
+        close_menu("the chord again");
     } else if (toggle && !menu_ok) {
         logf(VISE_LOG_INFO, "skate menu: not now (paused / player not free / game list menu open / overlay off)");
     } else if (toggle) {
         s.latched = true;
         s.page = kHome;
         s.rep_bit = 0;
-        s.hold_lb = lb;  // the VISE Menu row opens it without LB: that one stays up until B / the chord
-        logf(VISE_LOG_INFO, "skate menu: opened (%s%s)", in.riding ? "riding" : "on foot", s.hold_lb ? ", while LB is held" : "");
+        logf(VISE_LOG_INFO, "skate menu: opened (%s)", in.riding ? "riding" : "on foot");
     } else if (s.latched && !menu_ok) {
         close_menu("paused / player not free / overlay off");
-    } else if (s.latched && s.hold_lb && !lb && !skate_mode) {
-        close_menu("LB released off the board");  // skate mode ended while LB was up: the place is forgotten
     }
     // 2026-12-09 cardstyle2: board out (skating / activating / bail handoff) too; on foot only without wheel mode (the
     // wheel slot is not a card)
     // 2026-12-10 (user): the card type is chosen at the LB press: start skating from the weapon wheel (LB + d-pad) and
     // the card waits for the next press; stop with LB held and the card stays until LB is released
     if (!lb) s.lb_skate = in.riding || in.board_out;
-    const bool active = (s.latched && (lb || !s.hold_lb)) || (s.on && lb && overlay_ok() && !in.list_menu_open && !in.paused &&
+    const bool active = s.latched || (s.on && lb && overlay_ok() && !in.list_menu_open && !in.paused &&
                                       (s.lb_skate || (s.gate_on_foot && in.on_foot_ok && !hud_overlay::wheel_mode_on())));
     if (active != s.active) {
         if (s.shows < 200) {
@@ -696,6 +702,14 @@ TickOut tick(const TickIn& in) {
         if (n > 0) sel = ((sel + move) % n + n) % n;
         else sel = 0;
         // 2026-12-09 cardstyle2: A held on a Card position move row repeats (400 ms, then every 50 ms)
+        if(s.page==kPhysics && !lb){
+            constexpr uint16_t left=4,right=8;
+            s.masked |= b & (left|right);
+            if(sel<3 && ((rise & (left|right))==left || (rise & (left|right))==right)){
+                ride_rates::adjust(sel,(rise & right)?1:-1);
+                build(s.list,s.page,0,in.view_on);
+            }
+        }
         bool a_fire = (rise & kXA) != 0;
         if (a_fire) s.a_rep_next = now + kRepeatDelayMs;
         else if ((b & kXA) && n > 0 && s.list.items[sel].kind == Kind::pos_move && now >= s.a_rep_next)

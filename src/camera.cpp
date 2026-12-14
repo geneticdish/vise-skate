@@ -4,6 +4,7 @@
 // DOES_CAM_EXIST (i32 -> b) and IS_CAM_RENDERING (i32 -> b): the scripts' forms `DOES_CAM_EXIST(cam) != 0`,
 // `IS_CAM_ACTIVE(cam) && !IS_CAM_RENDERING(cam)` [scr]; hashes from profiles/natives.1.0.2.1.json.
 
+#include "ride_replay.hpp"
 #include "camera.hpp"
 
 #include "board.hpp"       // 2026-12-09 lifecycle: board::game_image() (shared image lookup)
@@ -1004,6 +1005,10 @@ void update(const SvOutput& o) {
     if (!(std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z) && std::isfinite(p.pitch) &&
           std::isfinite(p.yaw) && std::isfinite(p.fov)))
         return;
+    if (rideclip::flight.on) {
+        p.x=o.camera_position.x; p.y=o.camera_position.y; p.z=o.camera_position.z;
+        p.yaw=rideclip::flight.az; p.pitch=rideclip::flight.tilt;
+    } else rideclip::camera(p,dt);
     apply(p);
     const ULONGLONG now = GetTickCount64();
     if (yielded && !yield) {  // gun aim over: ease back to the (already posed) skate camera
@@ -1069,9 +1074,13 @@ static void sync_gameplay(const Pose& p, const char* why) {
                    ok ? "ok" : "call failed");
 }
 
-void off(const char* why) {
+bool gameplay_rendering(){
+    vise::NativeCall c;
+    return nat(0xB7CB1BED799F158Eull,c,"IS_GAMEPLAY_CAM_RENDERING") && c.return_bool(0);
+}
+void off(const char* why,bool photo) {
     State& s = S();
-    if (s.on && s.have_last) sync_gameplay(s.last, why);  // before have_last is cleared
+    if (!photo && s.on && s.have_last) sync_gameplay(s.last, why);  // before have_last is cleared
     s.init = false;
     s.have_last = false;
     s.blend_t = 1e9f;
@@ -1093,6 +1102,20 @@ void off(const char* why) {
         s.create_fails = 0;
     }
     if (!s.on) return;
+    // Do not turn off an already-active GTA photo camera. Only relinquish
+    // our own view, without an ease that could run after photo mode starts.
+    if(photo){
+        const bool ours=cam_bool(nh::DOES_CAM_EXIST,"DOES_CAM_EXIST") &&
+                        cam_bool(nh::IS_CAM_RENDERING,"IS_CAM_RENDERING");
+        if(ours)render(false,false,0);
+        if(s.has_dead)destroy_dead("prior ride");
+        s.dead_cam=s.cam;
+        s.has_dead=true;
+        s.on=false;s.rendering=false;s.frames=0;
+        destroy_dead("photo handoff");
+        CLOGI("Photo mode: released Skate camera and overrides, owned view %d",int(ours));
+        return;
+    }
     if (was_rendering) render(false, s.cfg.ease_ms > 0, s.cfg.ease_ms);
     // 2026-12-09 lifecycle: SET_CAM_ACTIVE(0) + DESTROY_CAM wait until GTA's camera has eased back in (the script
     // camera is the ease's start; SK8V's host keeps its fading camera the same way), and leave the stop tick.

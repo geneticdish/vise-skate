@@ -1,0 +1,71 @@
+#include "ride_replay.hpp"
+#include <cassert>
+#include <cstdio>
+using namespace rideclip;
+int main(){
+ PhoneRecovery recovery;
+ recovery.begin(0,false);
+ assert(recovery.tick(40,true,false)==PhoneRecovery::none);
+ assert(recovery.tick(160,true,false)==PhoneRecovery::none && !recovery.armed);
+ recovery.begin(200,false);
+ assert(recovery.tick(240,true,true)==PhoneRecovery::cancel);
+ assert(recovery.tick(740,true,false)==PhoneRecovery::none && !recovery.armed);
+ recovery.begin(800,false);
+ assert(recovery.tick(840,true,true)==PhoneRecovery::cancel);
+ assert(recovery.tick(1100,true,true)==PhoneRecovery::none);
+ assert(recovery.tick(1340,true,true)==PhoneRecovery::reset);
+ assert(recovery.tick(1400,true,true)==PhoneRecovery::none);
+ recovery.begin(1500,true);
+ assert(recovery.tick(1540,false,true)==PhoneRecovery::none && !recovery.armed);
+ recovery.begin(1600,true);
+ assert(recovery.tick(1640,true,false)==PhoneRecovery::reset);
+ recovery.begin(1700,true);
+ assert(recovery.tick(4000,true,true)==PhoneRecovery::none);
+ puts("Phone recovery: clean exit, Cancel, persistent task, manual, interruption and timeout passed");
+ PhoneGuard phone;
+ assert(!phone.tick(false,true,false,false));
+ for(int i=0;i<600;++i)assert(phone.tick(true,i>10,false,i%3==0,true));
+ // Hold through dismount and Circle, then two neutral frames.
+ for(int i=0;i<120;++i)assert(phone.tick(false,true,false,true));
+ assert(phone.tick(false,false,false,false));
+ assert(phone.tick(false,false,false,false));
+ assert(!phone.tick(false,true,false,false));
+ assert(phone.tick(true,false,false,false,true));
+ assert(!phone.tick(true,true,true,false,true));
+ assert(!phone.tick(false,true,false,false));
+ assert(phone.tick(true,true,false,false,true));
+ assert(phone.tick(true,false,false,false));
+ assert(phone.tick(true,false,false,false));
+ assert(!phone.tick(true,false,false,false));
+ puts("Up: held across dismount, Circle, neutral tail, pause handoff and normal phone passed");
+ MarkerTap tap;
+ assert(!tap.tick(l1,true,1));
+ assert(!tap.tick(l1|r1,true,30));
+ assert(tap.tick(l1,true,80));
+ assert(!tap.tick(0,true,90));
+ assert(!tap.tick(l1|r1,true,100));
+ assert(!tap.tick(l1|r1|circle,true,130));
+ assert(!tap.tick(0,true,200));
+ assert(!tap.tick(l1|r1,false,300));
+ assert(!tap.tick(0,true,330));
+ assert(!tap.tick(l1|r1,true,500));
+ assert(!tap.tick(0,true,1100));
+ puts("Pre-arm, release tail, cancel, bumper tap, long hold, menu and emergency exclusion passed");
+ playing=true;show=false;
+ assert(transfer(true,false)==Transfer::release);
+ assert(transfer(false,false,true,100)==Transfer::wait);
+ assert(transfer(false,false,false,550)==Transfer::wait);
+ assert(transfer(false,false,true,600)==Transfer::wait);
+ assert(transfer(false,false,true,999)==Transfer::wait);
+ assert(transfer(false,false,true,1000)==Transfer::resume);
+ assert(!handed_off && paused && show);
+ assert(transfer(true,false)==Transfer::release);
+ assert(transfer(true,true,true,3000)==Transfer::wait);
+ assert(transfer(false,true,false,3100)==Transfer::resume);
+ playing=false;
+ assert(!escape_chord(l1|r1|circle,100,true));
+ assert(!escape_chord(l1|r1|circle,1099,true));
+ assert(escape_chord(l1|r1|circle,1100,true));
+ assert(!escape_chord(l1|r1|circle,1200,false));
+ puts("Replay automatic return, photo guard, manual recovery and live emergency chord passed");
+}

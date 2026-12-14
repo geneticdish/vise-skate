@@ -1,3 +1,4 @@
+// Modified for vise-skate: exact-tick pose output and ride settings.
 // Modified by xdyujx for GTA VI (vise-skate), 2026-12-09: host-world triangles and the velocity boost on the Skate worker (GTA VI port; Apache-2.0, see NOTICE).
 // Modified by xdyujx for GTA VI (vise-skate), 2026-12-11: host worlds handed to the live StaticBounds shadow thread; step / install counters for the live stats (stats.rs); installed host generation (bridge-static).
 //! The Skate session thread. Mirrors the pinned mashup's `iw4l-skate` worker
@@ -180,6 +181,14 @@ pub struct Held {
 }
 
 impl Shared {
+    /// Tick-timed consumers must receive the pose at the reported tick, not
+    /// the pose at a fractional point between two worker publications.
+    pub fn exact_at_step(&self, step: u64) -> (&Snapshot, Shown) {
+        let s = self.held.iter().rev().find(|h| h.step <= step)
+            .map_or(&self.snapshot, |h| &h.snapshot);
+        (s, shown(s, None, 1.0))
+    }
+
     pub fn shown(&self) -> Shown {
         shown(&self.snapshot, self.previous.as_ref(), self.blend)
     }
@@ -733,7 +742,6 @@ fn run(
     let mut prefs = SkaterPrefs::default();
     let mut last_speed = 0.0f32;
     let mut last_root = bevy_math::Vec3::ZERO;
-    let mut over_drop_tick = 0u64;
     let mut perf = Perf::new();
     let mut assist = BackwardsManAssist::new(BackwardsManConfig::default());
     let mut assist_packet = 0u32;
@@ -1699,20 +1707,12 @@ fn run(
             // A sudden stop while rolling (board caught on an edge): over 3 m/s
             // lost in one published frame, on the ground.
             let speed = snap.velocity.length();
-            // GTA's own floor under the root (no bevels): an on-ground root far above it stands on added geometry (bowl lip, 2026-12-13).
-            let floor = crate::ground_at::at(snap.root, 3.0).map(|g| g.height);
-            let floor_text = floor.map_or("none within 3 m".to_string(), |z| format!("{z:.2}"));
-            let grounded = snap.state.contains("Ground") && !snap.state.starts_with("Wipeout");
-            if grounded && floor.is_none_or(|z| snap.root.z - z > 0.3) && snap.tick >= over_drop_tick + 120 {
-                over_drop_tick = snap.tick;
+            if last_speed - speed > 3.0
+                && snap.state.contains("Ground")
+                && !snap.state.starts_with("Wipeout")
+            {
                 log(&format!(
-                    "ground over a drop tick={} pos=({:.2}, {:.2}, {:.2}) map floor {floor_text} state={}",
-                    snap.tick, snap.root.x, snap.root.y, snap.root.z, snap.state
-                ));
-            }
-            if last_speed - speed > 3.0 && grounded {
-                log(&format!(
-                    "stop tick={} pos=({:.2}, {:.2}, {:.2}) prev=({:.2}, {:.2}, {:.2}) speed {:.2} -> {:.2} map floor {floor_text} state={}",
+                    "stop tick={} pos=({:.2}, {:.2}, {:.2}) prev=({:.2}, {:.2}, {:.2}) speed {:.2} -> {:.2} state={}",
                     snap.tick,
                     snap.root.x,
                     snap.root.y,
@@ -2563,6 +2563,26 @@ mod shown_tests {
         assert_eq!(shared(at(1, 0.0, 0.0), at(2, 1.0, 0.0), 1.0).shown().root.x, 1.0);
         assert_eq!(shared(at(1, 0.0, 0.0), at(2, 5.0, 0.0), 0.25).shown().root.x, 5.0, "a teleport is not blended");
         assert_eq!(shared(at(7, 0.0, 0.0), at(2, 1.0, 0.0), 0.25).shown().root.x, 1.0, "a reset tick is not blended");
+    }
+
+    #[test]
+    fn exact_frame_uses_one_tick_for_all_channels() {
+        let at = |tick, x| Snapshot {
+            tick, root: Vec3::X*x, deck: Vec3::Y*x,
+            camera: Some((Vec3::Z*x, Vec3::Y, 60.0)),
+            character_pose: Arc::new(vec![Mat4::from_translation(Vec3::X*x)]),
+            ..Default::default()
+        };
+        let mut s = shared(at(11,11.0), at(12,12.0), 0.2);
+        s.held.push_back(Held { step: 7, snapshot: at(10,10.0), previous: Some(at(8,9.0)), blend: 0.1 });
+        let (snap,pose)=s.exact_at_step(7);
+        assert_eq!(snap.tick,10);
+        assert_eq!(pose.root.x,10.0);
+        assert_eq!(pose.deck.y,10.0);
+        assert_eq!(pose.camera.unwrap().0.z,10.0);
+        assert_eq!(pose.character_pose[0].w_axis.x,10.0);
+        assert_eq!(s.exact_at_step(6).1.root.x,12.0);
+        assert!(s.at_step(7).1.root.x < 10.0);
     }
 
     #[test]

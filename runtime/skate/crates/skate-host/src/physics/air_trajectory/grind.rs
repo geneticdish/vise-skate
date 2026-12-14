@@ -1,3 +1,4 @@
+// Modified for vise-skate: configurable ride physics and animation timing.
 //! Real static University provider -> native trajectory admission -> landing orientation.
 use crate::grind_world::StaticProvider;
 use skate_core::{
@@ -126,6 +127,7 @@ impl Settings {
             })
             .collect();
         let mut limits = self.limits.clone();
+        let lock_distance = crate::ride_tuning::grind_distance(lock_distance);
         limits.lock_distance = lock_distance;
         while let Some(c) = take_best_grind(&mut candidates, lock_distance, &self.height) {
             let edge = provider.primitives()[c.primitive];

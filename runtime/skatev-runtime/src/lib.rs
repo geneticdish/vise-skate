@@ -1,3 +1,4 @@
+// Modified for vise-skate: exact-tick pose output and ride settings.
 // Modified by xdyujx for GTA VI (vise-skate), 2026-12-09: the sv_set_host_world, sv_add_velocity, sv_get_collision_shapes and sv_set_world_collision exports (GTA VI port; Apache-2.0, see NOTICE).
 // Modified by xdyujx for GTA VI (vise-skate), 2026-12-11: static_bounds module (GTA VI StaticBounds store reader); host material bit 31 = world-cache tile.
 // Modified by xdyujx for GTA VI (vise-skate), 2026-12-11: prop_shapes module and the sv_note_prop_entity export (prop / mover shapes from memory).
@@ -585,6 +586,17 @@ pub unsafe extern "C" fn sv_step(rt: *mut c_void, input: *const SvInput) -> u32 
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sv_get_output(rt: *const c_void, out: *mut SvOutput) -> u32 {
+    read_output(rt, out, false)
+}
+
+/// Optional output for hosts that interpolate recorded samples themselves.
+/// Same pointer and lifetime requirements as sv_get_output.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sv_get_tick_output(rt: *const c_void, out: *mut SvOutput) -> u32 {
+    read_output(rt, out, true)
+}
+
+fn read_output(rt: *const c_void, out: *mut SvOutput, exact: bool) -> u32 {
     guard(0, || {
         let (Some(rt), Some(out)) = (unsafe { runtime(rt) }, unsafe { out.as_mut() }) else {
             return 0;
@@ -596,7 +608,8 @@ pub unsafe extern "C" fn sv_get_output(rt: *const c_void, out: *mut SvOutput) ->
         // GTA's main thread for Skate's whole tick.
         let sent = rt.steps_sent.load(Ordering::Acquire);
         let shared = rt.shared.lock().unwrap();
-        let (s, shown) = shared.at_step(sent.saturating_sub(1)); // shown: between two ticks (worker::Shown)
+        let step = sent.saturating_sub(1);
+        let (s, shown) = if exact { shared.exact_at_step(step) } else { shared.at_step(step) };
         *rt.frame.lock().unwrap() = Some(Frame {
             character_pose: Arc::clone(&shown.character_pose),
             board_pose: shown.board_pose,
@@ -2180,4 +2193,15 @@ mod tests {
         copy_str(&mut b, "a\u{e9}\u{20ac}");
         assert_eq!(&b, b"a\xc3\xa9\0");
     }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sv_set_grind_assist(level:u32)->u32 {
+    skate_host::ride_tuning::set_grind(level) as u32
+}
+
+/// Single active ride. Values in tenths of the original rate.
+#[unsafe(no_mangle)]
+pub extern "C" fn sv_set_ride_tuning(gravity:u32,flip:u32)->u32 {
+    skate_host::ride_tuning::set(gravity,flip) as u32
 }

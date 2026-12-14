@@ -12,6 +12,7 @@
 //     "SET_ENTITY_INVINCIBLE(SCRIPT._TAG_GET_PERSCHAR_PED(..), 1)"].
 
 #include "forge.hpp"
+#include "editor_mouse.hpp"
 
 #include "controls.hpp"
 #include "ramps.hpp"
@@ -112,6 +113,7 @@ enum class Mode { off, wait_stop, on };
 struct Grab {
     uint32_t id = 0;
     int model = -1;
+    float original_scale = 1, scale = 1;
     float ox = 0, oy = 0, oz = 0, oh = 0;  // pose at pick-up (B puts it back)
     float off_x = 0, off_y = 0;            // plan centre - aim hit
     float z_off = 0;                       // origin z - surface under the centre (ground snap) / absolute delta
@@ -137,6 +139,17 @@ struct State {
     // camera
     int32_t cam = -1;
     bool cam_render = false;
+    float depth = 8;
+    bool zooming=false, saveDown=false, keyboard=true, sony=false, fitDown=false;
+    float viewRange=0, range=8;
+    editor_mouse::Tools tools{};
+    bool waitMove=false;
+    POINT zoomMouse{};
+    POINT mouse{};
+    uint16_t click = 0;
+    bool flying = false, toggle_down = false, marker_down=false;
+    int scale_key = 0;
+    uint64_t scale_next = 0;
     float cx = 0, cy = 0, cz = 0, pitch = 0, yaw = 0;  // radians (pitch x, yaw z)
     ULONGLONG next_check = 0;
     uint32_t cam_reasserts = 0;
@@ -168,6 +181,8 @@ struct State {
     char flash[48] = {};
     ULONGLONG flash_until = 0;
     // stats
+    uint32_t pendingPiece=0;
+    ULONGLONG pendingSince=0;
     uint32_t spawned = 0, moved = 0, deleted = 0, sessions = 0;
     ULONGLONG t_enter = 0;
 };
@@ -402,6 +417,7 @@ bool enter(const TickIn& in) {
     if (s.cfg.invincible) ent_bool_set(nh::SET_ENTITY_INVINCIBLE, s.ped, true, "SET_ENTITY_INVINCIBLE");
     const bool fz = ent_bool_get(nh::IS_ENTITY_FROZEN, s.ped, "IS_ENTITY_FROZEN");
     s.mode = Mode::on;
+    s.keyboard=!in.pad.connected; s.tools={};s.range=8;s.waitMove=false; s.viewRange=s.cfg.aim_range; s.depth=8; s.fitDown=false; s.zooming=s.flying=false; s.saveDown=false;
     s.latched = in.pad.buttons;  // the press that opened it (A on the card, LB) is ignored until released
     s.prev = in.pad.buttons;
     s.menu = false;
@@ -462,6 +478,7 @@ void exit_editor(const char* why) {
           why, (GetTickCount64() - s.t_enter) / 1000, fz ? 1 : 0, s.was_frozen ? 1 : 0,
           fz != s.was_frozen ? " MISMATCH (the elected script program changed? FREEZE binds to the caller)" : "",
           s.spawned, s.moved, s.deleted, ramps::placed_count());
+    s.pendingPiece=0;
     s.spawned = s.moved = s.deleted = 0;
 }
 
@@ -470,19 +487,19 @@ float rot_step_rad() { return kRotSteps[std::clamp(S().cfg.rot_step, 0, 3)] * kP
 float grid_m() { return kGrids[std::clamp(S().cfg.grid, 0, 3)]; }
 
 // Plan centre of model m at origin (x, y) heading h, and back.
-void centre_of(int m, float x, float y, float h, float& wx, float& wy) {
+void centre_of(int m, float x, float y, float h, float& wx, float& wy, float scale) {
     float lo[3], hi[3], ax[2], ay[2];
     ramps::model_box(m, lo, hi);
     ramps_store::axes_xy(h, ax, ay);
-    const float cx = (lo[0] + hi[0]) * 0.5f, cy = (lo[1] + hi[1]) * 0.5f;
+    const float cx = (lo[0] + hi[0]) * (scale*.5f), cy = (lo[1] + hi[1]) * (scale*.5f);
     wx = x + ax[0] * cx + ay[0] * cy;
     wy = y + ax[1] * cx + ay[1] * cy;
 }
-void origin_for_centre(int m, float wx, float wy, float h, float& x, float& y) {
+void origin_for_centre(int m, float wx, float wy, float h, float& x, float& y, float scale = 1) {
     float lo[3], hi[3], ax[2], ay[2];
     ramps::model_box(m, lo, hi);
     ramps_store::axes_xy(h, ax, ay);
-    const float cx = (lo[0] + hi[0]) * 0.5f, cy = (lo[1] + hi[1]) * 0.5f;
+    const float cx = (lo[0] + hi[0]) * (scale*.5f), cy = (lo[1] + hi[1]) * (scale*.5f);
     x = wx - (ax[0] * cx + ay[0] * cy);
     y = wy - (ax[1] * cx + ay[1] * cy);
 }
@@ -497,21 +514,15 @@ void begin_grab(uint32_t id, const char* why) {
     g = Grab{};
     g.id = id;
     g.model = pi.model;
+    g.original_scale = g.scale = pi.scale;
     g.ox = pi.x, g.oy = pi.y, g.oz = pi.z, g.oh = pi.h;
     g.h = pi.h;
     g.pt = g.opt = g.last_pt = pi.pitch;  // 2026-12-09 forge2
     g.rl = g.orl = g.last_rl = pi.roll;
-    float wx, wy;
-    centre_of(pi.model, pi.x, pi.y, pi.h, wx, wy);
-    if (s.have_hit) {
-        g.off_x = wx - s.hit.x;
-        g.off_y = wy - s.hit.y;
-    }
-    // ground snap: keep its height above the surface under its centre; free: z moves only with LT / RT
-    float gz = NAN;
-    g.z_off = s.cfg.snap_ground && ground_z(wx, wy, pi.z + 2.0f, gz) ? pi.z - gz : 0.0f;
+    g.off_x=g.off_y=0;
+    g.z_off=ramps::model_z_lift(pi.model);
     ramps::set_held(id, true);
-    ramps::set_alpha(id, s.cfg.grab_alpha);
+    ramps::set_alpha(id, pi.scale>2.f?-1:s.cfg.grab_alpha);
     FLOGI("grab #%u '%s' (%s): origin (%.2f, %.2f, %.2f) heading %.1f deg, entity %s %016llX:%016llX; offset from the "
           "aim (%.2f, %.2f), height above the surface %.2f m",
           id, ramps::model_id(pi.model), why, pi.x, pi.y, pi.z, rad2deg(pi.h), pi.live ? "live" : "not created yet",
@@ -527,6 +538,7 @@ void release_grab(bool cancel, const char* why) {
     const uint32_t id = g.id;
     if (cancel) {
         ramps::move(id, g.ox, g.oy, g.oz, g.oh);
+        ramps::set_scale(id, g.original_scale);
         if (g.pt != g.opt || g.rl != g.orl) ramps::set_tilt(id, g.opt, g.orl);  // 2026-12-09 forge2
     }
     ramps::set_alpha(id, -1);
@@ -567,12 +579,9 @@ void grab_tick(float nx, float ny, float lift, float dt) {
     const float gs = grid_m();
     if (gs > 0) wx = std::round(wx / gs) * gs, wy = std::round(wy / gs) * gs;
     float x, y;
-    origin_for_centre(g.model, wx, wy, g.h, x, y);
-    float z = g.oz + g.z_off;
-    if (s.cfg.snap_ground) {
-        float gz = NAN;
-        z = (ground_z(wx, wy, s.hit.z + 2.0f, gz) ? gz : s.hit.z) + g.z_off;
-    }
+    origin_for_centre(g.model, wx, wy, g.h, x, y, g.scale);
+    float z = s.hit.z + g.z_off;
+    if (!s.cfg.snap_ground && gs > 0) z = std::round(z/gs)*gs;
     if (std::fabs(x - g.last_x) < 0.002f && std::fabs(y - g.last_y) < 0.002f && std::fabs(z - g.last_z) < 0.002f &&
         std::fabs(g.h - g.last_h) < 0.001f)
         return;
@@ -598,11 +607,10 @@ void spawn_selected(const char* why) {
     if (gs > 0) wx = std::round(wx / gs) * gs, wy = std::round(wy / gs) * gs;
     float x, y;
     origin_for_centre(m, wx, wy, h, x, y);
-    // on the surface aimed at when it is floor-like (stack on a box), else the ground under the centre
-    float z = s.hit.z, gz = NAN;
-    const char* zsrc = "aim hit";
-    if (s.hit_n.z < 0.7f && ground_z(wx, wy, s.hit.z + 1.5f, gz)) z = gz, zsrc = "ground probe";
+    float z=s.hit.z;
+    const char* zsrc="aim hit";
     z += ramps::model_z_lift(m);
+    if (!s.cfg.snap_ground && gs > 0) z = std::round(z/gs)*gs;
     const uint32_t id = ramps::add(m, x, y, z, h, why);
     if (!id) {
         flash("Can't place (limit?)");
@@ -614,8 +622,10 @@ void spawn_selected(const char* why) {
           "heading %.1f deg (camera yaw %.1f), grid %.2f m",
           id, ramps::model_id(m), s.hit.x, s.hit.y, s.hit.z, s.hit_n.z, x, y, z, zsrc, ramps::model_z_lift(m),
           rad2deg(h), rad2deg(s.yaw), gs);
-    flash("Spawned: %.30s", ramps::model_display(m));
-    if (s.cfg.grab_on_spawn) begin_grab(id, "spawned");
+    s.pendingPiece=id;
+    s.pendingSince=GetTickCount64();
+    flash("Loading #%u  %.22s",id,ramps::model_display(m));
+
 }
 
 void stamp_copy() {
@@ -625,10 +635,13 @@ void stamp_copy() {
     const uint32_t id = ramps::add(pi.model, pi.x, pi.y, pi.z, pi.h, "editor stamp");
     if (id && (pi.pitch != 0.0f || pi.roll != 0.0f)) ramps::set_tilt(id, pi.pitch, pi.roll);  // 2026-12-09 forge2
     if (id) {
+        ramps::set_scale(id, pi.scale);
         ++s.spawned;
         FLOGI("stamp: copy #%u of #%u '%s' at (%.2f, %.2f, %.2f) heading %.1f deg", id, s.g.id, ramps::model_id(pi.model),
               pi.x, pi.y, pi.z, rad2deg(pi.h));
-        flash("Copy placed");
+        s.pendingPiece=id;
+        s.pendingSince=GetTickCount64();
+        flash("Loading copy #%u",id);
     }
 }
 
@@ -702,7 +715,8 @@ void menu_activate(int row) {
     State& s = S();
     if (row != kMClear) s.clear_armed = false;
     switch (row) {
-        case kMSnap: s.cfg.snap_ground = !s.cfg.snap_ground; break;
+        case kMSnap: if(s.cfg.snap_ground && s.have_hit)s.depth=s.range;
+            s.cfg.snap_ground = !s.cfg.snap_ground; break;
         case kMGrid: s.cfg.grid = (s.cfg.grid + 1) % 4; break;
         case kMRot: s.cfg.rot_step = (s.cfg.rot_step + 1) % 4; break;
         case kMSlot: s.slot = s.slot % kSlots + 1; break;
@@ -767,22 +781,174 @@ void run(const TickIn& in) {
             ent_bool_set(nh::FREEZE_ENTITY_POSITION, s.ped, true, "FREEZE_ENTITY_POSITION");
         }
     }
+    if(s.pendingPiece){
+        ramps::Info item{};
+        if(!ramps::info(s.pendingPiece,item))s.pendingPiece=0;
+        else if(item.live){
+            flash("Placed #%u   %.22s",item.id,ramps::model_display(item.model));
+            s.pendingPiece=0;
+        }else if(item.failed){
+            flash("#%u failed to load - check log",item.id);
+            s.pendingPiece=0;
+        }else if(now-s.pendingSince>2000 && now>=s.flash_until){
+            flash("#%u still loading",item.id);
+        }
+    }
     // pad: edges; buttons down at entry / menu switch stay ignored until released
     const SvPad& p = in.pad;
-    const uint16_t b = p.buttons;
+    DWORD owner = 0;
+    GetWindowThreadProcessId(GetForegroundWindow(), &owner);
+    const bool focused = owner == GetCurrentProcessId();
+    auto key = [&](int vk){ return focused && (GetAsyncKeyState(vk) & 0x8000); };
+    uint16_t b=static_cast<uint16_t>(s.tools.update(p.buttons,p.left_trigger,p.right_trigger,
+        focused && p.connected && !s.menu && !(s.latched&kR3)));
+    const auto& tool=s.tools;
+    s.sony=in.sony;
+    if (p.buttons || p.left_trigger>25 || p.right_trigger>25 || std::abs(int(p.left_x))>9000 ||
+        std::abs(int(p.left_y))>9000 || std::abs(int(p.right_x))>9000 || std::abs(int(p.right_y))>9000) s.keyboard=false;
+    const bool fly = !s.menu && (key(VK_RBUTTON) || key(VK_MENU));
+    const bool saving=key(VK_CONTROL)&&key('S');
+    if(s.flying && !fly)s.waitMove=true;
+    if(!key('W')&&!key('A')&&!key('S')&&!key('D')&&!key('E')&&!key('Q'))s.waitMove=false;
+    if(saving && !s.saveDown && !s.menu)menu_activate(kMSave);
+    s.saveDown=saving;
+    if(!fly && !s.waitMove && (!s.g.id || s.menu) && !saving){
+        if(key('W'))b|=kUp;
+        if(key('S'))b|=kDown;
+        if(key('A'))b|=kLeft;
+        if(key('D'))b|=kRight;
+    }
+    if (key(VK_UP)) b |= kUp;
+    if (key(VK_DOWN)) b |= kDown;
+    if (key(VK_LEFT)) b |= kLeft;
+    if (key(VK_RIGHT)) b |= kRight;
+    if (key(VK_TAB)) b |= kBack;
+    if (key(VK_ESCAPE)||key(VK_BACK)) b |= kB;
+    if (key(VK_RETURN) || key(VK_INSERT)) b |= kA;
+    if (key(VK_SPACE)) b|=kA;
+    if(s.menu && key(VK_LBUTTON))b|=kA;
+    if(s.menu)s.zooming=false;
+    if (!s.menu) {
+        // Pull the camera back along the placement ray. Keep the free-placement
+        // target in world space instead of carrying it backwards with the view.
+        if(((key('V') && !s.fitDown) || tool.fit) && s.g.id && s.have_hit){
+            float lo[3],hi[3];ramps::model_box(s.g.model,lo,hi);
+            const float size=s.g.scale*std::hypot(hi[0]-lo[0],hi[1]-lo[1],hi[2]-lo[2]);
+            const float distance=std::min(5000.f,std::max(3.f,.65f*size/std::sin(s.cfg.fov*kPi/360.f)));
+            const float d=distance*std::cos(s.pitch);
+            s.cx=s.hit.x+d*std::sin(s.yaw);s.cy=s.hit.y-d*std::cos(s.yaw);
+            s.cz=s.hit.z-distance*std::sin(s.pitch);
+            if(!s.cfg.snap_ground)s.depth=distance;
+            s.viewRange=std::max(s.cfg.aim_range,distance*1.5f);
+            s.range=distance;
+            if(!tool.fit)s.keyboard=true;
+            flash("View distance %.0f m",distance);
+        }
+        s.fitDown=key('V');
+        // Latch the click action until release even if Shift is released first.
+        if (!key(VK_LBUTTON)) s.click = 0;
+        else if (!fly) {
+            if (!s.click) s.click = key(VK_SHIFT) ? kA : kX;
+            b |= s.click;
+        }
+        if (key(VK_DELETE)||key('X')) b |= kY;
+        if(key('H'))b|=kX;
+        if(key('I') || key('J') || key('K') || key('L')){
+            s.keyboard=true;
+            s.yaw=wrap(s.yaw+dt*1.7f*(key('J')-key('L')));
+            s.pitch+=dt*1.4f*(key('I')-key('K'));
+        }
+        float zoom=dt*1.6f*(key('B')-key('N'))-.13f*editor_mouse::frame.wheel;
+        POINT cursor{};
+        if(!fly && key(VK_MBUTTON)){
+            if(!GetCursorPos(&cursor))cursor=s.zoomMouse;
+            if(s.zooming)zoom+=.006f*editor_mouse::axis(editor_mouse::frame.y,float(cursor.y-s.zoomMouse.y));
+            RECT bounds{};
+            if(!editor_mouse::frame.relative && GetWindowRect(GetForegroundWindow(),&bounds) &&
+               (cursor.y<=bounds.top+3 || cursor.y>=bounds.bottom-4)){
+                int mid=(bounds.top+bounds.bottom)/2;
+                if(SetCursorPos(cursor.x,mid))cursor.y=mid;
+            }
+            s.zoomMouse=cursor;s.zooming=true;
+        } else s.zooming=false;
+        if(zoom || tool.zoom || key('0')){
+            // Move along the optical axis. Keep the free placement point stationary.
+            const float old=s.cfg.snap_ground?s.range:s.depth;
+            const float distance=key('0')?8.f:editor_mouse::dolly(old,zoom+dt*1.6f*tool.zoom);
+            const float delta=distance-old;
+            s.cx+=std::sin(s.yaw)*std::cos(s.pitch)*delta;
+            s.cy-=std::cos(s.yaw)*std::cos(s.pitch)*delta;
+            s.cz-=std::sin(s.pitch)*delta;
+            s.range=distance;
+            if(!s.cfg.snap_ground)s.depth=distance;
+            s.viewRange=std::max(s.cfg.aim_range,distance*1.6f);
+            flash("Camera %.1f m",distance);
+        }
+        if (key('G')) b |= kR3;
+        if (key('R')) b |= kL3;
+        if (key('Z')) b |= kLB;
+        if (key('C')) b |= kRB;
+        if (tool.snap || (key('F') && !s.toggle_down)) {
+            menu_activate(kMSnap);
+            flash(s.cfg.snap_ground ? "Surface snap" : "Free placement / clipping allowed");
+        }
+        if (!s.cfg.snap_ground)
+            s.depth = std::clamp(s.depth + ((key(VK_PRIOR)||key('T'))-(key(VK_NEXT)||key('Y'))+tool.depth)*dt*std::max(8.f,s.depth), 1.f, 5000.f);
+        int dir = int(key('3')||key(VK_OEM_PLUS)||key(VK_ADD))-int(key('1')||key(VK_OEM_MINUS)||key(VK_SUBTRACT));
+        if(key('2'))dir=2;
+        if(fly || zoom || dir || key('W') || key('S') || key('E') || key('Q') || key('F') || key('T') || key('Y')) s.keyboard=true;
+        if(tool.scale)dir=tool.scale;
+        if(tool.reset)dir=2;
+        if (s.g.id && dir && (dir != s.scale_key || now >= s.scale_next)) {
+            const float step=(key(VK_SHIFT) || (tool.down && (p.buttons&kLB)))?std::max(1.f,std::floor(s.g.scale*.025f)):.05f;
+            float value=dir==2?1.f:std::max(.25f,s.g.scale+step*dir);
+            if (ramps::set_scale(s.g.id,value)){
+                if((s.g.scale>2.f)!=(value>2.f))ramps::set_alpha(s.g.id,value>2.f?-1:s.cfg.grab_alpha);
+                s.g.scale=value;
+            }
+            else flash("Scale unavailable");
+            s.scale_next = now + (s.scale_key == dir ? 75 : 300);
+        }
+        s.scale_key = dir;
+    }
+    if(!p.connected || (b & ~p.buttons) || key(VK_LBUTTON) || key(VK_MBUTTON)) s.keyboard=true;
+    s.toggle_down = key('F');
+    POINT pos{};
+    if (fly) {
+        if(!GetCursorPos(&pos))pos=s.mouse;
+        if (s.flying) {
+            const float gain=key(VK_CONTROL)?.00065f:.0025f;
+            s.yaw=wrap(s.yaw-gain*editor_mouse::axis(editor_mouse::frame.x,float(pos.x-s.mouse.x)));
+            s.pitch-=gain*editor_mouse::axis(editor_mouse::frame.y,float(pos.y-s.mouse.y));
+        }
+        s.mouse = pos;
+        RECT bounds{};
+        if (!editor_mouse::frame.relative && GetWindowRect(GetForegroundWindow(), &bounds) &&
+            (pos.x <= bounds.left+3 || pos.x >= bounds.right-4 ||
+             pos.y <= bounds.top+3 || pos.y >= bounds.bottom-4)) {
+            const int x=(bounds.left+bounds.right)/2, y=(bounds.top+bounds.bottom)/2;
+            if (SetCursorPos(x,y)) s.mouse = {x,y};
+        }
+        const float speed = s.cfg.cam_speed * dt * (key(VK_SHIFT) ? s.cfg.cam_fast*std::max(1.f,std::min(50.f,s.g.scale)*.2f) : 1.f);
+        float forward = speed*(key('W')-(!saving && key('S'))), right = speed*(key('D')-key('A'));
+        s.cx += right*std::cos(s.yaw)-forward*std::sin(s.yaw);
+        s.cy += right*std::sin(s.yaw)+forward*std::cos(s.yaw);
+        s.cz += speed*(key('E')-key('Q'));
+        s.flying = true;
+    } else s.flying = false;
     s.latched &= b;
     const uint16_t live = static_cast<uint16_t>(b & ~s.latched);
     const uint16_t rise = static_cast<uint16_t>(live & ~s.prev);
     s.prev = b;
     const float dz = s.cfg.deadzone;
     const float lx = stick(p.left_x, dz), ly = stick(p.left_y, dz), rxs = stick(p.right_x, dz), rys = stick(p.right_y, dz);
-    const float lt = p.left_trigger / 255.0f, rt = p.right_trigger / 255.0f;
+    const float lt = tool.waitTriggers?0.f:p.left_trigger / 255.0f, rt = tool.waitTriggers?0.f:p.right_trigger / 255.0f;
     const bool holding = s.g.id != 0;
-    // look (always), move (not holding)
+    // Keep the camera independent while carrying a piece.
     s.yaw = wrap(s.yaw - rxs * s.cfg.look_speed * kPi / 180.0f * dt);
     s.pitch = std::clamp(s.pitch + (s.cfg.invert_y ? -rys : rys) * s.cfg.look_speed * kPi / 180.0f * dt, -1.52f, 1.52f);
-    if (!holding && !s.menu) {
-        const float sp = s.cfg.cam_speed * ((live & kL3) ? s.cfg.cam_fast : 1.0f) * dt;
+    if (!s.menu && !(holding && tool.down)) {
+        const float sp = s.cfg.cam_speed * ((!holding && (live & kL3)) ? s.cfg.cam_fast : 1.0f) * dt;
         const float fx = -std::sin(s.yaw), fy = std::cos(s.yaw), rx = std::cos(s.yaw), ry = std::sin(s.yaw);
         s.cx += (fx * ly + rx * lx) * sp;
         s.cy += (fy * ly + ry * lx) * sp;
@@ -795,14 +961,17 @@ void run(const TickIn& in) {
         const float cp = std::cos(s.pitch), sp = std::sin(s.pitch);
         const float fw[3] = {-std::sin(s.yaw) * cp, std::cos(s.yaw) * cp, sp};
         const vise::Vec3 a{s.cx + fw[0] * 0.3f, s.cy + fw[1] * 0.3f, s.cz + fw[2] * 0.3f};
-        const vise::Vec3 e{s.cx + fw[0] * s.cfg.aim_range, s.cy + fw[1] * s.cfg.aim_range, s.cz + fw[2] * s.cfg.aim_range};
+        const vise::Vec3 e{s.cx + fw[0] * s.viewRange, s.cy + fw[1] * s.viewRange, s.cz + fw[2] * s.viewRange};
         ramps::Info gi;
         const vise::NativeHandle ignore = holding && ramps::info(s.g.id, gi) && gi.ent.valid() ? gi.ent : s.ped;
         vise::Vec3 at{}, n{};
         vise::NativeHandle ent{};
         const int r = cast(a, e, ignore, at, n, ent);
         s.have_hit = r == 1;
-        if (s.have_hit) s.hit = at, s.hit_n = n, s.hit_ent = ent;
+        if (s.have_hit) {
+            s.hit = at; s.hit_n = n; s.hit_ent = ent;
+            if(s.cfg.snap_ground)s.range=std::clamp(std::hypot(at.x-s.cx,at.y-s.cy,at.z-s.cz),.65f,5000.f);
+        }
         else s.hit_ent = {};
     }
     // aimed piece highlight (not while holding)
@@ -810,10 +979,29 @@ void run(const TickIn& in) {
         const uint32_t a = s.have_hit ? ramps::pick(s.hit.x, s.hit.y, s.hit.z, s.hit_ent, s.cfg.pick_radius) : 0;
         if (a != s.aimed) {
             if (s.aimed) ramps::set_alpha(s.aimed, -1);
-            if (a && s.cfg.aim_alpha >= 0) ramps::set_alpha(a, s.cfg.aim_alpha);
+            if (a && s.cfg.aim_alpha >= 0) {
+                ramps::Info target{};
+                if(ramps::info(a,target) && target.scale<=2)ramps::set_alpha(a,s.cfg.aim_alpha);
+            }
             s.aimed = a;
         }
     }
+    // Keep real ray picking, then use an unconstrained placement point.
+    if (!s.cfg.snap_ground) {
+        const float d = s.depth * std::cos(s.pitch);
+        s.hit = {s.cx-d*std::sin(s.yaw), s.cy+d*std::cos(s.yaw), s.cz+s.depth*std::sin(s.pitch)};
+        s.hit_n = {0,0,1};
+        s.have_hit = true;
+    }
+    const bool markKey=key('M');
+    if(!s.menu && (tool.marker || (markKey && !s.marker_down))){
+        if(markKey)s.keyboard=true;
+        if(s.have_hit && std::isfinite(s.hit.x+s.hit.y+s.hit.z+s.yaw)){
+            spot={true,s.hit.x,s.hit.y,s.hit.z+.06f,s.yaw};
+            flash("Marker set   Z %.1f m",spot.z);
+        } else flash("No surface - turn snap off");
+    }
+    s.marker_down=markKey;
     // Back: the menu
     if (rise & kBack) {
         s.menu = !s.menu;
@@ -841,20 +1029,25 @@ void run(const TickIn& in) {
             if (rise & kDown) s.item[s.cat] = (s.item[s.cat] + 1) % n;
         }
     }
-    if (rise & kR3) {
+    if ((rise & kR3) || tool.tap) {
         s.cfg.grid = (s.cfg.grid + 1) % 4;
         if (grid_m() > 0) flash("Grid %.2f m", grid_m());
         else flash("Grid off");
     }
     if (holding && (rise & kL3)) {  // 2026-12-09 forge2: L3 while holding = the LB / RB axis (free fly: L3 = fast)
         s.rot_axis = (s.rot_axis + 1) % 3;
-        flash("LB/RB turn: %s", axis_name(s.rot_axis));
+        flash("Rotation axis: %s", axis_name(s.rot_axis));
         FLOGI("rotation axis -> %s (held #%u: pitch %.1f roll %.1f heading %.1f deg)", axis_name(s.rot_axis), s.g.id,
               rad2deg(s.g.pt), rad2deg(s.g.rl), rad2deg(s.g.h));
     }
     if (rise & kLB) rotate_aimed(-1);
     if (rise & kRB) rotate_aimed(1);
     if (holding) {
+        if(rise & (kX|kA)){
+            if(!s.have_hit){flash("No surface - turn snap off");return;}
+            grab_tick(0,0,0,dt);
+            if(!s.g.id)return;
+        }
         if (rise & kX) {
             release_grab(false, "X");
         } else if (rise & kB) {
@@ -863,7 +1056,9 @@ void run(const TickIn& in) {
             delete_target();
         } else {
             if (rise & kA) stamp_copy();
-            grab_tick(lx, ly, rt - lt, dt);
+            const float amount=fly || saving || s.waitMove ? 0.f : key(VK_SHIFT)?5.f:1.f;
+            grab_tick((tool.down?lx:0)+amount*(key('D')-key('A')),(tool.down?ly:0)+amount*(key('W')-key('S')),
+                      amount*(key('E')-key('Q')),dt);
         }
         return;
     }
@@ -877,7 +1072,7 @@ void run(const TickIn& in) {
     else if (s.b_down_at && now - s.b_down_at >= static_cast<ULONGLONG>(s.cfg.exit_hold_ms)) {
         s.b_down_at = 0;
         exit_editor("B held");
-    } else if (rise & kB) flash("Hold B to exit");
+    } else if (rise & kB) flash(s.keyboard?"Hold Esc to exit":s.sony?"Hold Circle to exit":"Hold B to exit");
 }
 
 }  // namespace
@@ -993,6 +1188,7 @@ void legend(hud_overlay::LegendIn& li) {
     li.quick = false;
     hud_overlay::LegendIn::Editor& e = li.ed;
     e = hud_overlay::LegendIn::Editor{};
+    e.ground=s.cfg.snap_ground;e.tools=s.tools.down;e.keyboard=s.keyboard;e.sony=s.sony;
     const int nc = cat_count();
     e.ntabs = std::min(nc, static_cast<int>(std::size(e.tabs)));
     e.tab = s.menu ? -1 : s.cat;
@@ -1007,8 +1203,10 @@ void legend(hud_overlay::LegendIn& li) {
         if (e.nfaces >= 4) return;
         hud_overlay::LegendIn::QuickRow& r = e.faces[e.nfaces++];
         r = hud_overlay::LegendIn::QuickRow{};
-        r.glyph = glyph;
-        std::snprintf(r.text, sizeof(r.text), "%s", t);
+        r.glyph = s.keyboard ? 0 : glyph;
+        const char* label=glyph=='A'?"Space":glyph=='X'?"Click":glyph=='Y'?"X":"Esc";
+        if(!r.glyph) std::snprintf(r.text,sizeof(r.text),"%s    %s",label,t);
+        else std::snprintf(r.text,sizeof(r.text),"%s",t);
     };
     char grid[16];
     if (grid_m() > 0) std::snprintf(grid, sizeof(grid), "%.2f m", grid_m());
@@ -1023,7 +1221,7 @@ void legend(hud_overlay::LegendIn& li) {
         std::snprintf(e.status, sizeof(e.status), "Editor menu");
         face('A', "Do / toggle");
         face('B', "Close menu");
-        std::snprintf(e.hint[0], sizeof(e.hint[0]), "D-pad up/down: pick");
+        std::snprintf(e.hint[0], sizeof(e.hint[0]), s.keyboard?"W / S    Select":"D-pad up/down: pick");
     } else {
         int ms[64];
         const int n = cat_models(s.cat, ms, 64);
@@ -1041,25 +1239,39 @@ void legend(hud_overlay::LegendIn& li) {
             ramps::Info pi;
             // the side card fits 7 rows at the minimap's height: status = the held pose, one hint (or the flash)
             if (ramps::info(s.g.id, pi))
-                std::snprintf(e.status, sizeof(e.status), "yaw %.0f  pitch %.0f  roll %.0f", rad2deg(s.g.h),
-                              rad2deg(s.g.pt), rad2deg(s.g.rl));
-            std::snprintf(e.axis, sizeof(e.axis), "LB/RB: %s %.0f deg (L3 axis)", axis_name(s.rot_axis), step);
+                std::snprintf(e.status, sizeof(e.status), "TRANSFORM   %.2fx   Z %.2f", pi.scale, pi.z);
+            std::snprintf(e.axis, sizeof(e.axis), s.keyboard?"Z / C    %s %.0f deg    R Axis":s.sony?"L1/R1: %s %.0f deg (L3 axis)":"LB/RB: %s %.0f deg (L3 axis)", axis_name(s.rot_axis), step);
             face('A', "Place a copy");
             face('X', "Release");
             face('Y', "Delete");
             face('B', "Put back");
-            std::snprintf(e.hint[0], sizeof(e.hint[0]), "LS / LT RT nudge, grid %s", grid);
+            std::snprintf(e.hint[0], sizeof(e.hint[0]), "1 / 3 Scale   G Grid %s   F %s", grid, s.cfg.snap_ground?"Ground":"Free");
+            std::snprintf(e.hint[1],sizeof(e.hint[1]),"V Fit    Q E Lift    T Y Depth");
             if (GetTickCount64() < s.flash_until) std::snprintf(e.hint[0], sizeof(e.hint[0]), "%s", s.flash);
         } else {
-            std::snprintf(e.axis, sizeof(e.axis), "LB/RB: yaw %.0f deg, grid %s", step, grid);
+            std::snprintf(e.axis, sizeof(e.axis), s.keyboard?"Z / C    Turn %.0f    Grid %s":s.sony?"L1/R1: yaw %.0f deg, grid %s":"LB/RB: yaw %.0f deg, grid %s", step, grid);
             face('A', "Spawn at the aim");
             face('X', s.aimed ? "Grab" : "Grab (aim at a piece)");
             face('Y', s.aimed ? "Delete" : "Delete (aim at a piece)");
             face('B', "Exit (hold)");
-            std::snprintf(e.hint[0], sizeof(e.hint[0]), "L3 fast, R3 grid, Back menu");
+            std::snprintf(e.hint[0], sizeof(e.hint[0]), "W S Piece    A D Category    Tab Menu");
         }
     }
-    if (!holding && GetTickCount64() < s.flash_until) std::snprintf(e.hint[1], sizeof(e.hint[1]), "%s", s.flash);
+    if (!holding && !s.menu) std::snprintf(e.hint[1], sizeof(e.hint[1]), "F %s   G Grid   Click Grab", s.cfg.snap_ground?"Ground":"Free");
+    if(!s.keyboard && !s.menu){
+        std::snprintf(e.hint[0],sizeof(e.hint[0]),s.sony?"Hold R3   Scale / camera    Tap   Grid":"Hold RS   Scale / camera    Tap   Grid");
+        std::snprintf(e.hint[1],sizeof(e.hint[1]),s.sony?"Create   Menu":"View   Menu");
+        if(s.tools.down){
+            std::snprintf(e.axis,sizeof(e.axis),"D-pad Up / Down     Scale");
+            e.nfaces=0;
+            face('X',s.cfg.snap_ground?"Ground snap OFF":"Ground snap ON");
+            face('Y',"Set marker at aim");
+            face('A',"Reset scale");
+            std::snprintf(e.hint[0],sizeof(e.hint[0]),s.sony?"L2 / R2   Out / in    L3   Fit":"LT / RT   Out / in    LS   Fit");
+            std::snprintf(e.hint[1],sizeof(e.hint[1]),s.sony?"L1 Fast    Left / Right Free depth":"LB Fast    Left / Right Free depth");
+        }
+    }
+    if (!s.menu && GetTickCount64() < s.flash_until) std::snprintf(e.hint[1], sizeof(e.hint[1]), "%s", s.flash);
 }
 
 void shutdown() {

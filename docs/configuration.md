@@ -23,3 +23,14 @@ building the world data: [setup.md](setup.md#setup-manual).
 `<VISE folder>\vise.log` (lines `[skate]`) and `<VISE folder>\plugins\skate\skatev-runtime.log`. Live numbers (one
 record a second) go to `<VISE folder>\plugins\skate\skate-stats.jsonl`, read by `tools/debug-view`. The setup log is
 under `build\setup-logs\`.
+
+## Ride tuning and prop scans
+
+Build and install the plugin and runtime together for ride tuning. In Skate settings, adjust gravity
+from 0.1× to 2×, flip speed from 0.5× to 3× and grind assist from 1× to 3×. Gravity affects the
+skater only. Unlimited airtime keeps ground penetration recovery active. Disable it to restore
+the 30-second air limit.
+
+The INI setting `bnd_scan_ms` limits object scanning to a time budget in milliseconds
+(default 12, range 0–100). Zero disables the budget. A partial scan keeps previously tracked
+objects until a complete scan can confirm a miss.

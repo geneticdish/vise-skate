@@ -51,6 +51,8 @@ bool tick(const vise::NativeHandle& ped, float qx, float qy);
 
 // push_host_world, after every other non-rail source (no natives): drops triangles raised over a live ramp's
 // footprint, appends the ramps' triangles + aprons (kinds kPushKind). Returns the triangles appended.
+using SurfaceTest = bool (*)(const std::vector<SvHostTri>&,size_t,size_t,float,float,float*,float);
+bool supports(float x,float y,float max_z,float* z,SurfaceTest test);
 uint32_t append(std::vector<SvHostTri>& all, std::vector<uint8_t>& kinds);
 
 // ---- skate menu (skate_ui.cpp; tick) ----
@@ -79,8 +81,9 @@ struct Info {
     uint32_t id = 0;
     int model = -1;
     float x = 0, y = 0, z = 0, h = 0;  // entity origin, heading (radians)
+    float scale = 1.0f;
     float pitch = 0, roll = 0;         // 2026-12-09 forge2: tilt (radians; SET_ENTITY_ROTATION order 2 x / y)
-    bool live = false, held = false;
+    bool live = false, held = false, failed=false;
     vise::NativeHandle ent{};
 };
 // New placement at an exact origin / heading (radians). Created by the normal spawn path (nearest first within
@@ -93,6 +96,7 @@ bool move(uint32_t id, float x, float y, float z, float h);
 void set_held(uint32_t id, bool held);
 // 2026-12-09 forge2: tilt a placement (radians, x = pitch, y = roll about the model's own axes, order 2 with the
 // heading). Same rules as move (held: no save / no collision until released).
+bool set_scale(uint32_t id, float scale);
 bool set_tilt(uint32_t id, float pitch, float roll);
 void set_alpha(uint32_t id, int alpha);  // SET_ENTITY_ALPHA on the live entity; < 0 = RESET_ENTITY_ALPHA
 bool remove(uint32_t id, const char* why);
