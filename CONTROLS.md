@@ -38,7 +38,7 @@ Almost everything starts from **LB**. Hold it while the board is out and the but
 | **LT / RT** in the air | Grab |
 | **B** | Brake |
 | Hold **LB** | Show the key list |
-| **LB** + **D-pad right** | Open the skate menu (boards, teleports, settings, park editor, debug) |
+| **LB** + **D-pad right** | Open the skate menu while skating, or back to the key list from it (boards, teleports, settings, park editor, debug) |
 | **LB** + **A** / **LB** + **X** | Speed / jump boost |
 | **LB** + **B** | Aim gun: gun mode on / off |
 
@@ -85,6 +85,7 @@ It is a list about half the screen wide, to the right of the minimap.
 | **D-pad up / down** | Move through the list (hold to scroll) |
 | **A** | Open / choose / toggle the highlighted row |
 | **B** | Back one list. On the first list: leave the menu (LB shows the key list again) |
+| **LB** + **D-pad right** (while skating) | From any list: back to the key list and forget the place. From the key list: open the menu again |
 
 The remembered place is forgotten when you stop skating, after **B** on the first list, and after a pick that takes you somewhere (teleport, park editor, free camera); LB then shows the key list. Without the board, LB keeps the game's weapon wheel.
 

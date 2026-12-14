@@ -614,14 +614,16 @@ TickOut tick(const TickIn& in) {
     // the first list, a pick that leaves (teleport, editors), pause, a blocked player, or when the overlay can't draw.
     // 2026-12-13 (user) menu-hold-lb: it is only drawn while LB is held. While skating, releasing LB hides it and keeps
     // the place (list, level, selected row): the next LB press shows the same place. Off the board, releasing LB closes
-    // it. Leaving skate mode, or B on the first list, goes back to the key list. The chord only opens it (no toggle).
+    // it. Leaving skate mode, or B on the first list, goes back to the key list. While skating the chord toggles: from the key list it opens the menu, from the menu it goes back to the key list.
     const bool toggle = s.toggle_req;
     s.toggle_req = false;
     const bool menu_ok = s.on && overlay_ok() && !in.list_menu_open && !in.paused &&
                          (in.riding || in.board_out || in.on_foot_ok);
     const bool skate_mode = in.riding || in.board_out;
     if (toggle && s.latched) {
-        // already up (or remembered and shown by this LB press): nothing to do
+        // 2026-12-13 (user): skating: the chord = B out to the top = the key list, and the place is forgotten; off the
+        // board it does nothing
+        if (skate_mode) close_menu("the chord (back to the key list)");
     } else if (toggle && !menu_ok) {
         logf(VISE_LOG_INFO, "skate menu: not now (paused / player not free / game list menu open / overlay off)");
     } else if (toggle) {
