@@ -103,7 +103,9 @@ pub struct Published {
 }
 
 /// Preserve one-tick edges even when the producer runs between audio blocks.
-/// Overflow is an explicit error rather than silently erasing gameplay events.
+/// At the bound the oldest frame is dropped and overflow flagged; the consumer
+/// logs it and drops the backlog for the newest frame, so a deactivation made
+/// during a stall survives (2026-12-13: overflow used to end audio for good).
 #[derive(Default)]
 struct Publications {
     /// The newest publication's emitter positions, velocities and tick (what
@@ -114,9 +116,22 @@ struct Publications {
 }
 impl Publications {
     fn push(&mut self, p: Published) {
-        if self.pending.len() == 240 { self.overflow = true; return; }
+        if self.pending.len() == 240 { self.overflow = true; self.pending.pop_front(); }
         self.latest = (p.positions, p.velocities, p.tick);
         self.pending.push_back(p);
+    }
+    /// Keep only the newest publication (the current active state).
+    fn hold_newest(&mut self) {
+        let n = self.pending.len().saturating_sub(1);
+        self.pending.drain(..n);
+    }
+    /// The next batch to apply (frames beyond MAX_BACKLOG at once), and
+    /// whether an overflow was cleared (backlog dropped, newest kept).
+    fn take_batch(&mut self) -> (Vec<Published>, bool) {
+        let overflowed = std::mem::take(&mut self.overflow);
+        if overflowed { self.hold_newest(); }
+        let n = self.pending.len().saturating_sub(MAX_BACKLOG).max(1).min(self.pending.len());
+        (self.pending.drain(..n).collect(), overflowed)
     }
 }
 
@@ -132,11 +147,43 @@ mod publication_tests {
         assert!(!q.overflow);
     }
     #[test]
-    fn stalled_consumer_fails_explicitly_at_the_bound() {
+    fn stalled_consumer_flags_overflow_and_drops_the_oldest_at_the_bound() {
         let mut q=Publications::default();
         for tick in 0..241 {q.push(Published{active:true,tick,..Default::default()});}
         assert!(q.overflow);assert_eq!(q.pending.len(),240);
-        assert_eq!(q.pending.front().unwrap().tick,0);
+        assert_eq!(q.pending.front().unwrap().tick,1);
+        assert_eq!(q.pending.back().unwrap().tick,240);
+    }
+    #[test]
+    fn pause_longer_than_the_bound_then_resume_has_no_overflow() {
+        let s=Shared::new(1.0,String::new());
+        s.paused.store(true,Ordering::Release);
+        // 10 s paused at 60 Hz; run()'s paused step runs between publications
+        for tick in 0..600 {
+            s.published.lock().unwrap().push(Published{active:true,tick,..Default::default()});
+            assert!(hold_if_paused(&s));
+        }
+        s.paused.store(false,Ordering::Release);
+        assert!(!hold_if_paused(&s));
+        let mut q=s.published.lock().unwrap();
+        assert!(!q.overflow);
+        let (batch,overflowed)=q.take_batch();
+        assert!(!overflowed);
+        assert_eq!(batch.iter().map(|p|p.tick).collect::<Vec<_>>(),[599]);
+    }
+    #[test]
+    fn an_overflow_is_cleared_and_a_deactivation_during_the_stall_survives() {
+        let mut q=Publications::default();
+        // the stall overflows at tick 240; skate mode ends at tick 299, after the overflow
+        for tick in 0..300 {q.push(Published{active:tick!=299,tick,..Default::default()});}
+        assert!(q.overflow);
+        let (batch,overflowed)=q.take_batch();
+        assert!(overflowed&&!q.overflow&&q.pending.is_empty());
+        assert_eq!(batch.iter().map(|p|(p.tick,p.active)).collect::<Vec<_>>(),[(299,false)]);
+        q.push(Published{active:true,tick:300,..Default::default()});
+        let (batch,overflowed)=q.take_batch();
+        assert!(!overflowed);
+        assert_eq!(batch[0].tick,300);
     }
 }
 
@@ -190,6 +237,34 @@ struct Shared {
     /// What is sounding: per class and per emitter, refreshed 4 times a
     /// second (`sv_audio_debug_text`, the host's sound list).
     debug: Mutex<String>,
+}
+
+impl Shared {
+    fn new(master_gain: f32, message: String) -> Self {
+        Shared {
+            rings: std::array::from_fn(|_| Mutex::new(Ring::default())),
+            published: Mutex::new(Publications::default()),
+            paused: AtomicBool::new(false),
+            stop: AtomicBool::new(false),
+            state: AtomicU32::new(STATE_LOADING),
+            voices: AtomicU32::new(0),
+            underruns: AtomicU32::new(0),
+            frames: AtomicU64::new(0),
+            message: Mutex::new(message),
+            master_gain: if master_gain > 0.0 && master_gain.is_finite() { master_gain } else { 1.0 },
+            debug: Mutex::new(String::new()),
+        }
+    }
+}
+
+/// run()'s pause step: while paused, keep only the newest publication (the
+/// worker keeps publishing in GTA's pause menu). true = paused.
+fn hold_if_paused(s: &Shared) -> bool {
+    if !s.paused.load(Ordering::Relaxed) {
+        return false;
+    }
+    if let Ok(mut q) = s.published.lock() { q.hold_newest(); }
+    true
 }
 
 /// The process's audio engine (one runtime per process).
@@ -261,19 +336,7 @@ fn set_message(s: &Shared, m: impl Into<String>) {
 pub fn configure(cache: PathBuf, master_gain: f32, log: crate::worker::Log) -> bool {
     // Stop a previous engine.
     shutdown();
-    let shared = Arc::new(Shared {
-        rings: std::array::from_fn(|_| Mutex::new(Ring::default())),
-        published: Mutex::new(Publications::default()),
-        paused: AtomicBool::new(false),
-        stop: AtomicBool::new(false),
-        state: AtomicU32::new(STATE_LOADING),
-        voices: AtomicU32::new(0),
-        underruns: AtomicU32::new(0),
-        frames: AtomicU64::new(0),
-        message: Mutex::new(format!("loading {}", cache.display())),
-        master_gain: if master_gain > 0.0 && master_gain.is_finite() { master_gain } else { 1.0 },
-        debug: Mutex::new(String::new()),
-    });
+    let shared = Arc::new(Shared::new(master_gain, format!("loading {}", cache.display())));
     let thread_shared = Arc::clone(&shared);
     let started = std::thread::Builder::new()
         .name("skatev-audio".into())
@@ -321,8 +384,7 @@ fn run(s: &Shared, cache: PathBuf, log: &crate::worker::Log) -> Result<(), Strin
     let mut debug_energy = [0.0f64; EMITTERS];
     let mut debug_frames = 0u64;
     while !s.stop.load(Ordering::Relaxed) {
-        let paused = s.paused.load(Ordering::Relaxed);
-        if paused {
+        if hold_if_paused(s) {
             was_paused = true;
             std::thread::sleep(Duration::from_millis(10));
             continue;
@@ -341,12 +403,10 @@ fn run(s: &Shared, cache: PathBuf, log: &crate::worker::Log) -> Result<(), Strin
             // Frames beyond MAX_BACKLOG (a hitch, then Skate catching up)
             // are applied at once instead of one per 1/60 s of audio, which
             // would delay every later sound by the backlog for good.
-            let batch: Vec<Published> = {
-                let mut queue = s.published.lock().map_err(|_| "audio publications poisoned")?;
-                if queue.overflow { return Err("audio gameplay frame queue overflow".into()); }
-                let n = queue.pending.len().saturating_sub(MAX_BACKLOG).max(1).min(queue.pending.len());
-                queue.pending.drain(..n).collect()
-            };
+            let (batch, overflowed) = s.published.lock().map_err(|_| "audio publications poisoned")?.take_batch();
+            if overflowed {
+                log("audio: gameplay frame queue overflowed (audio thread stalled): backlog dropped, newest frame kept");
+            }
             if let Some(next) = batch.last().cloned() {
                 crate::crash::AUDIO.enter(1);
                 for p in &batch {
