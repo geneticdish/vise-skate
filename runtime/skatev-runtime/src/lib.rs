@@ -1195,8 +1195,10 @@ pub unsafe extern "C" fn sv_set_difficulty(rt: *mut c_void, index: u32) -> u32 {
 /// riding board and skater before the next Skate solve. An upward change on
 /// the ground launches through Skate's ordinary ground -> air path (as a
 /// ramp lip does). flags bit 0: only while a wheel touches the ground.
-/// Applied only in free-riding states (PhysicsGround, SlideGround,
-/// RevertGround, PhysicsAir); the result is written to the runtime log.
+/// Applied in PhysicsGround, SlideGround, RevertGround, PhysicsAir, KnownAir
+/// (back to PhysicsAir, a new landing is predicted) and grinds (2026-12-14:
+/// the horizontal part along the rail, the vertical part kept); the result is
+/// written to the runtime log.
 /// Returns 1 when queued (0: null/non-finite/oversized dv, no runtime).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sv_add_velocity(rt: *mut c_void, dv: *const SvVec3, flags: u32) -> u32 {

@@ -96,9 +96,21 @@ fn free_riding(state: PhysicalStateId) -> bool {
     )
 }
 
+/// 2026-12-14 (user): on a rail the horizontal part of a boost goes along the rail (the grind speeds up and stays on
+/// it); the vertical part is kept (a jump boost pops off the rail).
+pub fn along_rail(d: [f32; 3], rail: [f32; 4]) -> [f32; 3] {
+    let n = (rail[0] * rail[0] + rail[1] * rail[1] + rail[2] * rail[2]).sqrt();
+    if !(n > 1e-3) {
+        return [0.0, d[1], 0.0];
+    }
+    let u = [rail[0] / n, rail[1] / n, rail[2] / n];
+    let a = d[0] * u[0] + d[2] * u[2];
+    [a * u[0], a * u[1] + d[1], a * u[2]]
+}
+
 pub(crate) fn apply(physics: &mut GamePhysics, skater: &mut SkaterRuntime) {
-    let Some(boost) = skater.skatev_boost.take() else { return };
-    let state = skater.player_state.current();
+    let Some(mut boost) = skater.skatev_boost.take() else { return };
+    let mut state = skater.player_state.current();
     let deck = skate_core::physics::board::BodyId::Deck.index();
     let v = physics.board.bodies()[deck].rates.linear_velocity;
     let wheels = physics.riding.ground.wheel_contact_count;
@@ -113,13 +125,29 @@ pub(crate) fn apply(physics: &mut GamePhysics, skater: &mut SkaterRuntime) {
     };
     report.reason = if physics.ticks.saturating_sub(boost.queued_tick) > MAX_AGE_TICKS {
         "expired (no solve tick since the request)"
-    } else if !free_riding(state) {
-        "state is not free riding (grind, bail, off board, animated or scripted)"
+    } else if !(free_riding(state) || state == PhysicalStateId::KnownAir || state.is_grind()) {
+        "state is not riding, in the air or grinding (bail, off board, animated or scripted)"
     } else if boost.wheel_contact_only && wheels == 0 {
         "no wheel contact"
     } else {
         ""
     };
+    // 2026-12-14 (user): KnownAir drives the board along its selected trajectory, which would undo the change: back to
+    // PhysicsAir, which flies the boosted velocity and predicts a new landing next tick.
+    if report.reason.is_empty() && state == PhysicalStateId::KnownAir {
+        skater.trajectory.selector.reset();
+        match super::super::player_state::force(physics, skater, PhysicalStateId::PhysicsAir) {
+            Ok(()) => state = PhysicalStateId::PhysicsAir,
+            Err(_) => report.reason = "KnownAir -> PhysicsAir refused",
+        }
+    }
+    if report.reason.is_empty() && state.is_grind() {
+        match skater.grind.rail_direction() {
+            Some(rail) => boost.delta = along_rail(boost.delta, rail),
+            None => report.reason = "grind without a rail direction",
+        }
+        report.delta = boost.delta;
+    }
     if report.reason.is_empty() {
         let [dx, dy, dz] = boost.delta;
         for body in physics.board.bodies_mut() {
@@ -144,10 +172,9 @@ pub(crate) fn apply(physics: &mut GamePhysics, skater: &mut SkaterRuntime) {
             }
             // Re-predict the landing from the new velocity on the next tick.
             air.trajectory_query_countdown = 0;
-            skater.skatev_boost_carry = None;
-        } else {
-            skater.skatev_boost_carry = Some((boost.delta, physics.ticks));
         }
+        // A COM seed taken later (no landing predicted) reads the unboosted reckoning: see com_seed.
+        skater.skatev_boost_carry = (!report.com_trajectory).then_some((boost.delta, physics.ticks));
         let v = physics.board.bodies()[deck].rates.linear_velocity;
         report.deck_after = [v.x, v.y, v.z];
         report.applied = true;

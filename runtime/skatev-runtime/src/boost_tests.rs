@@ -136,3 +136,57 @@ fn jump(root: &std::path::Path, up: f32, ticks: u32) -> (f32, Session, Vec<Strin
     assert!(states.iter().any(|s| s == "PhysicsAir"), "never left the ground: {states:?}");
     (rise, s, states)
 }
+
+/// 2026-12-14: on a rail the horizontal part goes along the rail (either way along it), the vertical part is kept.
+#[test]
+fn along_rail_keeps_the_grind_on_the_rail_and_the_pop() {
+    use skate_host::bridge::boost::along_rail;
+    let close = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-4);
+    // a speed boost slightly off a rail along +x: all of it along the rail
+    let d = along_rail([6.0, 0.0, 0.5], [2.0, 0.0, 0.0, 0.0]);
+    assert!(close(d, [6.0, 0.0, 0.0]), "{d:?}");
+    // a rail pointing against the travel still speeds the travel up
+    let d = along_rail([6.0, 0.0, 0.0], [-1.0, 0.0, 0.0, 0.0]);
+    assert!(close(d, [6.0, 0.0, 0.0]), "{d:?}");
+    // a sloped rail (45 deg): the push follows the slope
+    let s = std::f32::consts::FRAC_1_SQRT_2;
+    let d = along_rail([4.0, 0.0, 0.0], [s, s, 0.0, 0.0]);
+    assert!(close(d, [2.0, 2.0, 0.0]), "{d:?}");
+    // a jump boost on a rail: straight up, unchanged
+    let d = along_rail([0.0, 25.0, 0.0], [0.0, 0.0, 1.0, 0.0]);
+    assert!(close(d, [0.0, 25.0, 0.0]), "{d:?}");
+    // no rail direction: only the vertical part
+    assert!(close(along_rail([3.0, 1.0, 3.0], [0.0; 4]), [0.0, 1.0, 0.0]));
+}
+
+/// 2026-12-14 (user): a jump boost in the air (KnownAir after a 5 m/s jump) goes higher than the jump alone (+1.34 m).
+#[test]
+#[ignore = "needs the converted Skate data (SKATEV_DATA_ROOT)"]
+fn jump_boost_in_the_air_adds_height() {
+    let Some(root) = data_root() else { return eprintln!("SKATEV_DATA_ROOT unset: skipped") };
+    let mut s = session(&root);
+    ride(&mut s, 60, 30);
+    let start = sample(&s).deck_y;
+    assert!(s.queue_velocity_boost([0.0, 5.0, 0.0], true));
+    let mut peak = start;
+    let mut boosted = false;
+    for t in 1..=300u32 {
+        s.tick(Controls::default()).unwrap();
+        if let Some(r) = s.take_velocity_boost_report() {
+            eprintln!("+{t}: report {r:?}");
+            assert!(r.applied, "{}", r.reason);
+        }
+        let a = sample(&s);
+        peak = peak.max(a.deck_y);
+        if !boosted && a.state == "KnownAir" {
+            eprintln!("+{t}: {} v {:?} deck y {:+.3}: second boost, 10 m/s up, no wheel contact", a.state, a.v, a.deck_y - start);
+            assert!(s.queue_velocity_boost([0.0, 10.0, 0.0], false));
+            boosted = true;
+        }
+    }
+    let rise = peak - start;
+    eprintln!("air boost: deck peak {rise:+.3} m, ends in {}", s.pose().state);
+    assert!(boosted, "never reached KnownAir");
+    // 5 m/s then +10 m/s near the start of the arc: well over the 1.34 m of the first jump alone
+    assert!(rise > 4.0, "deck rose only {rise:.3} m");
+}

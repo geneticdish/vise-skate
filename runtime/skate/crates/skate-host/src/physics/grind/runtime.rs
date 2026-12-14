@@ -1,3 +1,4 @@
+// Modified by xdyujx for GTA VI (vise-skate), 2026-12-14: rail_direction() for the velocity boost on a rail. Apache-2.0, see runtime/NOTICE.
 //! Host lifetime for the six native physical-state instances and chromosome.
 use super::super::grind_chromosome;
 use super::{Family, ManagerObservation, output, settings::Settings, state::State};
@@ -35,6 +36,10 @@ impl Runtime {
     }
     pub fn active_family(&self) -> Option<Family> {
         self.active
+    }
+    /// SkateV 2026-12-14 (velocity boost on a rail): the rail direction of the current grind.
+    pub fn rail_direction(&self) -> Option<[f32; 4]> {
+        self.manager.map(|m| m.geometry.direction_1136)
     }
     pub(super) fn take_orientation_noise(&mut self) -> [u32; 3] {
         self.orientation_random.take_three()

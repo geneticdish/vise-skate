@@ -182,7 +182,8 @@ bool add_velocity(void* rt, const SvVec3& dv, const char* what) {
     State& s = S();
     if (!s.add_velocity || !rt || s.faulted) return false;
     uint32_t ret = 0;
-    if (!call_add_velocity(s.add_velocity, rt, &dv, 1u, ret)) {
+    // 2026-12-14 (user): 0 = also in the air and on a rail (the runtime refuses bails, off-board and scripted states)
+    if (!call_add_velocity(s.add_velocity, rt, &dv, 0u, ret)) {
         s.faulted = true;
         logf(VISE_LOG_ERROR, "sv_add_velocity faulted (%s): boosts off for this session", what);
         return false;
@@ -257,8 +258,8 @@ void fire_speed(const TickIn& in, ULONGLONG now) {
     if (now < s.speed_cd_until) return logf(VISE_LOG_INFO, "speed boost: cooldown, %llu ms left", s.speed_cd_until - now);
     if (!in.on_board) return logf(VISE_LOG_INFO, "speed boost: refused (not on the board, state '%s')", in.out->state_utf8);
     if (s.motor_on || s.push_t0) return logf(VISE_LOG_INFO, "speed boost: already running");
-    // impulse asks for wheel contact (flags bit 0): the runtime would queue it and then drop it in the air / on a rail
-    if (m == SpeedMethod::impulse && airborne(in.out))
+    // 2026-12-14 (user): impulse works in the air and on a rail; motor / push need the wheels down
+    if (m != SpeedMethod::impulse && airborne(in.out))
         return logf(VISE_LOG_INFO, "speed boost: refused (state '%s': in the air / grinding)", in.out->state_utf8);
     bool ok = false;
     if (m == SpeedMethod::impulse) {
@@ -296,7 +297,8 @@ void fire_jump(const TickIn& in, ULONGLONG now) {
     if (m == JumpMethod::off) return logf(VISE_LOG_INFO, "jump boost: off (ini boost_jump_method=off)");
     if (now < s.jump_cd_until) return logf(VISE_LOG_INFO, "jump boost: cooldown, %llu ms left", s.jump_cd_until - now);
     if (!in.on_board) return logf(VISE_LOG_INFO, "jump boost: refused (not on the board, state '%s')", in.out->state_utf8);
-    if (airborne(in.out)) return logf(VISE_LOG_INFO, "jump boost: refused (state '%s': in the air / grinding)", in.out->state_utf8);
+    if (m != JumpMethod::impulse && airborne(in.out))  // 2026-12-14 (user): the impulse works in the air / on a rail
+        return logf(VISE_LOG_INFO, "jump boost: refused (state '%s': in the air / grinding)", in.out->state_utf8);
     if (s.flick_t0) return logf(VISE_LOG_INFO, "jump boost: already running");
     bool ok = false;
     if (m == JumpMethod::impulse) {

@@ -183,7 +183,9 @@ While riding, on the board, with wheels on the ground:
 | **LB** + **A** | Speed boost (adds speed in the direction you're rolling) |
 | **LB** + **X** | Jump boost (pops you upward) |
 
-Both are refused in the air, while grinding, or off the board; the key list says why.
+Both work on the ground, in the air and on a rail: in the air the jump boost adds height and the speed boost adds
+speed the way you're going; on a rail the speed boost speeds the grind up along the rail and the jump boost pops you
+off it upward. They're refused off the board or while bailing; the key list says why.
 
 ### change the camera or my stance
 
@@ -313,7 +315,7 @@ everything else is in the [skate menu](#the-skate-menu):
 | LB + D-pad left does nothing | Get out of the car, finish the cutscene, or wait until you can move freely |
 | Pressing A/X/B with LB held doesn't push/brake | With LB held, face buttons are boosts and gun mode. Let go of LB |
 | Gun mode: LT does nothing | Equip a gun on foot before you start skating |
-| Boost refused | Be on the board with wheels down, not grinding |
+| Boost refused | Be on the board, not bailing |
 | Park editor won't open | Get out of the car / cutscene; if you were skating, it waits for skating to stop |
 | Park pick missing from the palette | Run the `setup.ps1 -From gen-ramps` step above and restart the game; check that its section wasn't full |
 | Changed `vise-skate.ini`, nothing happened | The plugin reads it at game start: restart the game. Luau scripts (like the label editor) reload by themselves |
