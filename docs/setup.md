@@ -3,7 +3,7 @@
 What you need, what the setup wizard does, what it downloads, and the same setup by hand. For players the short
 version is in the [README](../README.md). Building the plugin from source: [building.md](building.md).
 
-Version 0.12.1. Built for and tested only on GTA VI **Xbox Series build 1.0.2.1** run on PC
+Version 0.13.1. Built for and tested only on GTA VI **Xbox Series build 1.0.2.1** run on PC
 through a runtime that loads VISE (larp, vodka, ...).
 
 - **Offline, single-player use only.** Nothing here touches online play.
