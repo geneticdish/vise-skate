@@ -155,6 +155,16 @@ int main() {
         // drift = moved() from the promoted pose: a 0.3 deg turn of the leaf is caught, 0.1 deg noise is not
         CHECK(moved(delta(pitched(0), pitched(0.3f), 0)) && !moved(delta(pitched(0), pitched(0.1f), 0)));
     }
+    {  // 2026-12-14 scan reach (bridge 11, notes/2026-12-14-bridge11-label.md): radius 25, keep margin 5
+        const float radius = 25, base = 30, found = radius + kScanExtra;
+        // every bridge fragment's far corner from its hinge (coverage.txt) but 17_slod2 is found before the rider gets
+        // there: 11_slod 33.7 (the leaf that was missed), 09_slod 36.6 the largest
+        for (float corner : {24.2f, 29.9f, 30.6f, 33.7f, 36.0f, 36.6f}) CHECK(corner < found);
+        // a mover is kept at least as far as it is found (no find / drop churn), short or long, dims unreadable (0)
+        for (float longest : {0.0f, 2.5f, 13.7f, 34.4f, 122.0f}) CHECK(keep_reach(true, base, longest) >= found);
+        CHECK(near(keep_reach(true, base, 34.4f), 64.4f));  // long movers: unchanged (base + longest)
+        CHECK(near(keep_reach(false, base, 34.4f), base));  // other props: unchanged
+    }
     std::printf(g_fail ? "mover_core_test: %d FAILED\n" : "mover_core_test: all passed\n", g_fail);
     return g_fail ? 1 : 0;
 }

@@ -118,7 +118,9 @@ struct Obj {
     bool marked = false;  // a user-marked model (marked.tsv)
     bool extra = false;   // 2026-12-11 bnd_props_all: returned only because of it (no other rule makes it a body)
 };
-bool scan_objects(const vise::Vec3& at, float radius, int max, std::vector<Obj>& out);
+// mover_extra (2026-12-14): movers are listed out to radius + mover_extra, everything else within radius; where that
+// wider circle holds 256+ entities (the native's cap, enumeration order) it scans radius only, so near props stay.
+bool scan_objects(const vise::Vec3& at, float radius, int max, std::vector<Obj>& out, float mover_extra = 0);
 
 // 2026-12-09 dynobj: objects of this model become dynamic bodies: a 'prop' template, any object template with
 // bnd_objects_all, or a model the user marked as solid (marked.tsv; exact template when listed, else the model box).

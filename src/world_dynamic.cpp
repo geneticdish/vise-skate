@@ -152,7 +152,7 @@ struct Cfg {
     int mover_ms = 100;            // dyn_mover_ms: mover re-read while it moved in the last dyn_mover_idle_ms
     int mover_idle_ms = 3000;      // dyn_mover_idle_ms
     int mover_max_per_tick = 8;    // dyn_mover_max_per_tick: mover re-finds per tick
-    int tri_budget_movers = 24000; // bnd_tri_budget_movers: movers' own template triangle budget
+    int tri_budget_movers = 64000; // bnd_tri_budget_movers: movers' own template triangle budget
     int mover_static_ms = 3000;    // 2026-12-11 dyn_mover_static_ms: a mover still this long goes static (0 never)
     float knock_max_m = 4.0f;      // react_knock_max_m: never knock a model whose longest side is over this
 };
@@ -1097,8 +1097,8 @@ float model_longest(uint64_t model) {
 // of a 28 m deck is farther than bnd_props_radius from it: movers keep their own length on top (their follow scans
 // refresh them, the full scan may not list them).
 float keep_reach(const Track& t) {
-    const float base = ebounds::cfg().props_radius + S().cfg.obj_keep_margin;
-    return t.tier == mover::kMover ? base + model_longest(t.model) : base;
+    const bool mv = t.tier == mover::kMover;
+    return mover::keep_reach(mv, ebounds::cfg().props_radius + S().cfg.obj_keep_margin, mv ? model_longest(t.model) : 0);
 }
 
 void obj_refresh(Track& t, const ebounds::Obj& o, ULONGLONG now) {
@@ -1488,7 +1488,9 @@ void scan_props(const vise::Vec3& me, ULONGLONG now, void* rt) {
     std::vector<ebounds::Obj> objs;
     // shortcut: scan_objects reads at most 256 entities (enumeration order) within bnd_props_radius; a denser spot
     // loses some, upgrade to a second small scan centred ahead if pa_seen sits at the cap
-    if (!ebounds::scan_objects(me, bc.props_radius, bc.props_all ? 256 : std::max(bc.props_max * 4, 64), objs)) {
+    // 2026-12-14 (bridge 11): movers kScanExtra farther (their origin is the hinge, the deck runs past it)
+    if (!ebounds::scan_objects(me, bc.props_radius, bc.props_all ? 256 : std::max(bc.props_max * 4, 64), objs,
+                               mover::kScanExtra)) {
         ++s.sec.o_scan_fail;  // a failed scan counts no misses
         return;
     }
@@ -2108,7 +2110,7 @@ void init(const vise_host_api_v1* host, const std::wstring& ini) {
     c.mover_ms = std::clamp(static_cast<int>(ini_num(ini, "dyn_mover_ms", 100)), 16, 5000);
     c.mover_idle_ms = std::clamp(static_cast<int>(ini_num(ini, "dyn_mover_idle_ms", 3000)), 0, 60000);
     c.mover_max_per_tick = std::clamp(static_cast<int>(ini_num(ini, "dyn_mover_max_per_tick", 8)), 0, 64);
-    c.tri_budget_movers = std::clamp(static_cast<int>(ini_num(ini, "bnd_tri_budget_movers", 24000)), 0, 100000);
+    c.tri_budget_movers = std::clamp(static_cast<int>(ini_num(ini, "bnd_tri_budget_movers", 64000)), 0, 100000);
     c.knock_max_m = std::clamp(static_cast<float>(ini_num(ini, "react_knock_max_m", 4)), 0.1f, 1000.0f);
     c.mover_static_ms = std::clamp(static_cast<int>(ini_num(ini, "dyn_mover_static_ms", 3000)), 0, 60000);
     DLOGI("config movers: a mover whose pose has not changed for %d ms goes into the static world (its file template at "

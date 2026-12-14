@@ -235,4 +235,12 @@ inline unsigned long long next_read(unsigned long long now, unsigned long long m
     return now + static_cast<unsigned long long>(recent ? fast_ms : slow_ms);
 }
 
+// 2026-12-14 (bridge 11): a mover's origin is its hinge and its deck runs up to 36 m past it, so the prop scan looks
+// kScanExtra farther for movers only (other props stay within radius). Kept out to margin + max(longest, kScanExtra)
+// past radius: never nearer than where it was found, so a short mover (gate arm) is not found and dropped by turns.
+constexpr float kScanExtra = 12.0f;
+inline float keep_reach(bool is_mover, float base, float longest) {
+    return is_mover ? base + std::max(longest, kScanExtra) : base;
+}
+
 }  // namespace mover
