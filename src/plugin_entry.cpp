@@ -4928,7 +4928,7 @@ void tick_body() {
         const char* next_n = sl ? "right" : "left";
         if (b & kXLShoulder) {
             if ((rise & go_bit) && !(latched & go_bit)) {
-                if (skate_ui::menu_open() || pad_menu::menu_wanted()) LOGI("chord: LB + %s ignored (skate menu open)", go_n);
+                if (skate_ui::menu_open()) LOGI("chord: LB + %s ignored (skate menu open)", go_n);
                 else if (p.skate != SkateState::off) LOGI("chord: LB + %s -> stop", go_n), r |= kRStop;
                 else if (p.hold.held || skate_ui::park_busy()) LOGI("chord: LB + %s -> start refused (player held / park teleport running)", go_n);
                 else LOGI("chord: LB + %s -> start", go_n), r |= kRStart;

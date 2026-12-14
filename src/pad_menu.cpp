@@ -610,15 +610,18 @@ TickOut tick(const TickIn& in) {
     s.masked &= b;  // a masked button is Skate's again once released (even after LB went up)
     s.last_riding = in.riding;
     const bool lb = (b & kXLShoulder) != 0;
-    // 2026-12-11 menu-cleanup: the static skate menu. Opens when the player is free or the board is out; closes on the
-    // chord again, B on the first list, a pick that leaves (teleport, editors), pause, a blocked player, or when the
-    // overlay can't draw. 2026-12-11 (user) menu-hold-lb: and when LB is released (it only stays up while LB is held).
+    // 2026-12-11 menu-cleanup: the static skate menu. Opens when the player is free or the board is out; closes on B on
+    // the first list, a pick that leaves (teleport, editors), pause, a blocked player, or when the overlay can't draw.
+    // 2026-12-13 (user) menu-hold-lb: it is only drawn while LB is held. While skating, releasing LB hides it and keeps
+    // the place (list, level, selected row): the next LB press shows the same place. Off the board, releasing LB closes
+    // it. Leaving skate mode, or B on the first list, goes back to the key list. The chord only opens it (no toggle).
     const bool toggle = s.toggle_req;
     s.toggle_req = false;
     const bool menu_ok = s.on && overlay_ok() && !in.list_menu_open && !in.paused &&
                          (in.riding || in.board_out || in.on_foot_ok);
+    const bool skate_mode = in.riding || in.board_out;
     if (toggle && s.latched) {
-        close_menu("the chord again");
+        // already up (or remembered and shown by this LB press): nothing to do
     } else if (toggle && !menu_ok) {
         logf(VISE_LOG_INFO, "skate menu: not now (paused / player not free / game list menu open / overlay off)");
     } else if (toggle) {
@@ -629,15 +632,15 @@ TickOut tick(const TickIn& in) {
         logf(VISE_LOG_INFO, "skate menu: opened (%s%s)", in.riding ? "riding" : "on foot", s.hold_lb ? ", while LB is held" : "");
     } else if (s.latched && !menu_ok) {
         close_menu("paused / player not free / overlay off");
-    } else if (s.latched && s.hold_lb && !lb) {
-        close_menu("LB released");
+    } else if (s.latched && s.hold_lb && !lb && !skate_mode) {
+        close_menu("LB released off the board");  // skate mode ended while LB was up: the place is forgotten
     }
     // 2026-12-09 cardstyle2: board out (skating / activating / bail handoff) too; on foot only without wheel mode (the
     // wheel slot is not a card)
     // 2026-12-10 (user): the card type is chosen at the LB press: start skating from the weapon wheel (LB + d-pad) and
     // the card waits for the next press; stop with LB held and the card stays until LB is released
     if (!lb) s.lb_skate = in.riding || in.board_out;
-    const bool active = s.latched || (s.on && lb && overlay_ok() && !in.list_menu_open && !in.paused &&
+    const bool active = (s.latched && (lb || !s.hold_lb)) || (s.on && lb && overlay_ok() && !in.list_menu_open && !in.paused &&
                                       (s.lb_skate || (s.gate_on_foot && in.on_foot_ok && !hud_overlay::wheel_mode_on())));
     if (active != s.active) {
         if (s.shows < 200) {
