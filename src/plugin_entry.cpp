@@ -3786,18 +3786,27 @@ void world_coll_tick() {
 }
 
 // 2026-12-14 (user): Skate's own air-time reset (300 frames = 5 s airborne -> back to the last checkpoint) cut every
-// 25-40 m/s jump boost short ("air reset" in skatev-runtime.log). Off once per runtime; the fall guard covers voids.
+// 25-40 m/s jump boost short ("air reset" in skatev-runtime.log). Raised to 30 s once per runtime (a 40 m/s jump is
+// ~8 s in the air): still a backstop for a stuck or hovering skater the fall guard does not count (review 2026-12-14).
 void air_limit_tick() {
     static void* sent = nullptr;
+    static void* warned = nullptr;
     Runtime& r = g->run;
     if (!r.live() || r.rt == sent) return;
-    sent = r.rt;
     auto fn = reinterpret_cast<SvSetAirLimitFn>(GetProcAddress(r.mod, "sv_set_air_limit"));
-    if (!fn) return LOGW("air time: no sv_set_air_limit export (older runtime): Skate resets after 5 s in the air");
+    if (!fn) {
+        sent = r.rt;
+        return LOGW("air time: no sv_set_air_limit export (older runtime): Skate resets after 5 s in the air");
+    }
     uint32_t ret = 0;
-    auto f = [&] { ret = fn(r.rt, 0.0f); };
-    if (!guarded(f)) return runtime_fault("sv_set_air_limit");
-    LOGI("air time: Skate's 5 s air reset off (sv_set_air_limit(0) -> %u)", ret);
+    auto f = [&] { ret = fn(r.rt, 30.0f); };
+    if (!guarded(f)) { sent = r.rt; return runtime_fault("sv_set_air_limit"); }
+    if (ret == 1) {
+        sent = r.rt;
+        return LOGI("air time: Skate's air reset raised from 5 s to 30 s (sv_set_air_limit(30) -> 1)");
+    }
+    if (warned != r.rt) LOGW("air time: sv_set_air_limit(30) -> %u (not queued), retrying each tick", ret);
+    warned = r.rt;
 }
 
 // 2026-12-10 (user): Skate 3 camera Low / High (camera::g_type) -> sv_set_camera_type when it changes
