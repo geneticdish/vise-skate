@@ -103,7 +103,8 @@ pub struct Published {
 }
 
 /// Preserve one-tick edges even when the producer runs between audio blocks.
-/// Overflow is an explicit error rather than silently erasing gameplay events.
+/// Overflow is flagged at the bound; the consumer logs it and drops the
+/// backlog for the newest frame (2026-12-13: it used to end audio for good).
 #[derive(Default)]
 struct Publications {
     /// The newest publication's emitter positions, velocities and tick (what
@@ -117,6 +118,20 @@ impl Publications {
         if self.pending.len() == 240 { self.overflow = true; return; }
         self.latest = (p.positions, p.velocities, p.tick);
         self.pending.push_back(p);
+    }
+    /// Paused: keep only the newest publication (the current active state).
+    /// The worker keeps publishing at 60 Hz in GTA's pause menu.
+    fn hold_newest(&mut self) {
+        let n = self.pending.len().saturating_sub(1);
+        self.pending.drain(..n);
+    }
+    /// The next batch to apply (frames beyond MAX_BACKLOG at once), and
+    /// whether an overflow was cleared (backlog dropped, newest kept).
+    fn take_batch(&mut self) -> (Vec<Published>, bool) {
+        let overflowed = std::mem::take(&mut self.overflow);
+        if overflowed { self.hold_newest(); }
+        let n = self.pending.len().saturating_sub(MAX_BACKLOG).max(1).min(self.pending.len());
+        (self.pending.drain(..n).collect(), overflowed)
     }
 }
 
@@ -137,6 +152,29 @@ mod publication_tests {
         for tick in 0..241 {q.push(Published{active:true,tick,..Default::default()});}
         assert!(q.overflow);assert_eq!(q.pending.len(),240);
         assert_eq!(q.pending.front().unwrap().tick,0);
+    }
+    #[test]
+    fn pause_longer_than_the_bound_then_resume_has_no_overflow() {
+        let mut q=Publications::default();
+        // 10 s paused at 60 Hz; the paused audio thread holds the newest every 10 ms
+        for tick in 0..600 {q.push(Published{active:true,tick,..Default::default()});q.hold_newest();}
+        assert!(!q.overflow);
+        let (batch,overflowed)=q.take_batch();
+        assert!(!overflowed);
+        assert_eq!(batch.iter().map(|p|p.tick).collect::<Vec<_>>(),[599]);
+    }
+    #[test]
+    fn an_overflow_is_cleared_and_audio_carries_on() {
+        let mut q=Publications::default();
+        for tick in 0..300 {q.push(Published{active:true,tick,..Default::default()});}
+        assert!(q.overflow);
+        let (batch,overflowed)=q.take_batch();
+        assert!(overflowed&&!q.overflow&&q.pending.is_empty());
+        assert_eq!(batch.iter().map(|p|p.tick).collect::<Vec<_>>(),[239]);
+        q.push(Published{active:true,tick:300,..Default::default()});
+        let (batch,overflowed)=q.take_batch();
+        assert!(!overflowed);
+        assert_eq!(batch[0].tick,300);
     }
 }
 
@@ -324,6 +362,7 @@ fn run(s: &Shared, cache: PathBuf, log: &crate::worker::Log) -> Result<(), Strin
         let paused = s.paused.load(Ordering::Relaxed);
         if paused {
             was_paused = true;
+            if let Ok(mut q) = s.published.lock() { q.hold_newest(); }
             std::thread::sleep(Duration::from_millis(10));
             continue;
         }
@@ -341,12 +380,10 @@ fn run(s: &Shared, cache: PathBuf, log: &crate::worker::Log) -> Result<(), Strin
             // Frames beyond MAX_BACKLOG (a hitch, then Skate catching up)
             // are applied at once instead of one per 1/60 s of audio, which
             // would delay every later sound by the backlog for good.
-            let batch: Vec<Published> = {
-                let mut queue = s.published.lock().map_err(|_| "audio publications poisoned")?;
-                if queue.overflow { return Err("audio gameplay frame queue overflow".into()); }
-                let n = queue.pending.len().saturating_sub(MAX_BACKLOG).max(1).min(queue.pending.len());
-                queue.pending.drain(..n).collect()
-            };
+            let (batch, overflowed) = s.published.lock().map_err(|_| "audio publications poisoned")?.take_batch();
+            if overflowed {
+                log("audio: gameplay frame queue overflowed (audio thread stalled): backlog dropped, newest frame kept");
+            }
             if let Some(next) = batch.last().cloned() {
                 crate::crash::AUDIO.enter(1);
                 for p in &batch {
