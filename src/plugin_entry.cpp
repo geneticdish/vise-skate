@@ -3785,6 +3785,21 @@ void world_coll_tick() {
          ret != want ? ", MISMATCH: older runtime drops bit 2 (body off the world, cars too)" : "");
 }
 
+// 2026-12-14 (user): Skate's own air-time reset (300 frames = 5 s airborne -> back to the last checkpoint) cut every
+// 25-40 m/s jump boost short ("air reset" in skatev-runtime.log). Off once per runtime; the fall guard covers voids.
+void air_limit_tick() {
+    static void* sent = nullptr;
+    Runtime& r = g->run;
+    if (!r.live() || r.rt == sent) return;
+    sent = r.rt;
+    auto fn = reinterpret_cast<SvSetAirLimitFn>(GetProcAddress(r.mod, "sv_set_air_limit"));
+    if (!fn) return LOGW("air time: no sv_set_air_limit export (older runtime): Skate resets after 5 s in the air");
+    uint32_t ret = 0;
+    auto f = [&] { ret = fn(r.rt, 0.0f); };
+    if (!guarded(f)) return runtime_fault("sv_set_air_limit");
+    LOGI("air time: Skate's 5 s air reset off (sv_set_air_limit(0) -> %u)", ret);
+}
+
 // 2026-12-10 (user): Skate 3 camera Low / High (camera::g_type) -> sv_set_camera_type when it changes
 void cam_type_tick() {
     static int sent = 1;  // the runtime's default (High)
@@ -5220,6 +5235,7 @@ void tick_body() {
         rt_verbose_tick();  // 0.8.0: debug toggle (default off)
         world_coll_tick();  // 2026-12-09 (user): Debug body / deck collision switches
         cam_type_tick();    // 2026-12-10 (user): camera Low / High
+        air_limit_tick();   // 2026-12-14 (user): no 5 s air reset (jump boost)
         stance_tick();      // 2026-12-10 (user): regular / goofy
         push_poll();  // 2026-12-09 clearfast: a push whose clearance ran on the job thread
         if (r & kRBake) bake::request_bake();
