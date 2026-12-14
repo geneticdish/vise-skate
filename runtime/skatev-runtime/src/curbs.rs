@@ -359,7 +359,9 @@ fn bevel_edge(
                 let z1 = ground(grid, &floors, tris, q1.x, q1.y, mid.z - MAX_STEP - 0.3, mid.z - MIN_STEP);
                 match (z0, z1) {
                     (Some(a), Some(b)) => (b - a) / GRADE_SPAN,
-                    _ => 0.0,
+                    // No ground in reach out there: it falls away (a bowl coping,
+                    // 2026-12-13), never flat ground for a toe to run out over.
+                    _ => f32::NEG_INFINITY,
                 }
             };
             let toe_grade = ground_grade - outward_grade;
@@ -566,6 +568,25 @@ mod tests {
         tris.push([a, b, c]);
         tris.push([a, c, d]);
         tris.extend(quad(-0.1, w, 1.0));
+        let Bevels { triangles: bev, census, .. } = bevels(&tris);
+        assert!(bev.is_empty(), "{census:?}");
+        assert!(census.slopes >= 1, "{census:?}");
+    }
+
+    #[test]
+    fn bowl_coping_gets_no_toe_over_the_bowl() {
+        // Park bowl, 2026-12-13: a deck (x >= 0) dipping 8.5 degrees toward
+        // its coping at z 1.8, a 5 cm lip, a short roll, then the wall drops
+        // out of reach. The deck read as a ramp toe and was extended about a
+        // metre out over the bowl at deck height (the invisible lip).
+        let slope = |x0: f32, z0: f32, x1: f32, z1: f32| {
+            let (a, b, c, d) = (Vec3::new(x0, -2.0, z0), Vec3::new(x1, -2.0, z1), Vec3::new(x1, 2.0, z1), Vec3::new(x0, 2.0, z0));
+            [[a, b, c], [a, c, d]]
+        };
+        let mut tris: Vec<[Vec3; 3]> = Vec::new();
+        tris.extend(slope(0.0, 1.8, 1.0, 1.95));
+        tris.extend(slope(-0.1, 1.6, 0.0, 1.75));
+        tris.extend(slope(-0.3, 0.4, -0.1, 1.6));
         let Bevels { triangles: bev, census, .. } = bevels(&tris);
         assert!(bev.is_empty(), "{census:?}");
         assert!(census.slopes >= 1, "{census:?}");
