@@ -58,6 +58,9 @@ bool menu_wanted();     // the skate menu is up or asked for: plugin_entry compu
 bool start_left();
 // 2026-12-09 dynobj: the card is up on Debug with "Mark aimed object" selected (aim_mark draws the cursor then).
 bool review_open();
+// 2026-12-14 (user): the skate menu's selected row takes d-pad left / right (Settings boost rows): plugin_entry skips
+// its LB + left / right chords (start / stop, menu) then
+bool lr_taken();
 // test bridge: 0 Marker (LB card), 1 Skate menu, 2 Boards, 3 Teleport, 4 Ramps, 5 Settings, 6 Rails editor, 7 Debug,
 // 8 A/B switches, 9 Logs and tools
 int page();

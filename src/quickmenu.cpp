@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cwchar>
 #include <iterator>
 
 namespace quickmenu {
@@ -53,6 +54,7 @@ enum class JumpMethod { off, auto_, impulse, flick };
 
 struct State {
     const vise_host_api_v1* host = nullptr;
+    std::wstring ini;  // 2026-12-14: Settings rows save the boost strengths here
     bool on = true;
     bool page_reset = true;
     SpeedMethod speed_method = SpeedMethod::auto_;
@@ -325,6 +327,7 @@ const char* method_name(JumpMethod m) {
 void init(const vise_host_api_v1* host, const std::wstring& ini) {
     State& s = S();
     s.host = host;
+    s.ini = ini;
     s.on = ini_num(ini, L"quick_menu", 1) != 0;
     s.page_reset = ini_num(ini, L"quick_page_reset", 1) != 0;
     const std::string sm = ini_str(ini, L"boost_speed_method", L"auto");
@@ -500,6 +503,21 @@ void legend(hud_overlay::LegendIn& li) {
 }
 
 bool boost_active() { return S().motor_on || S().push_t0 || S().flick_t0; }
+
+float boost_mps(bool jump) { return jump ? S().jump_mps : S().speed_mps; }
+
+void step_boost_mps(bool jump, int dir) {
+    State& s = S();
+    float& v = jump ? s.jump_mps : s.speed_mps;
+    const float step = jump ? 5.0f : 1.0f, hi = jump ? 40.0f : 30.0f;  // hi = init's clamps
+    v = std::clamp(v + static_cast<float>(dir) * step, step, hi);
+    wchar_t b[32];
+    std::swprintf(b, std::size(b), L"%g", v);
+    const wchar_t* key = jump ? L"boost_jump_mps" : L"boost_speed_mps";
+    const bool ok = !s.ini.empty() && WritePrivateProfileStringW(L"skate", key, b, s.ini.c_str()) != 0;
+    logf(ok ? VISE_LOG_INFO : VISE_LOG_WARN, "Settings: %s boost -> %g m/s (%ls %s)", jump ? "jump" : "speed", v, key,
+         ok ? "saved to the ini" : "NOT saved");
+}
 int page() { return S().page; }
 
 void shutdown() {

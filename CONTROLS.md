@@ -96,7 +96,7 @@ controls pause while it is open. It also closes when you pause. The menu opened 
 |---|---|---|
 | **Board** | Pick the board model | **A** opens a group (Boards, Jokes, Weapons), **A** picks a board (saved for next time) |
 | **Teleport** | Jump to saved spots | **A**: go there. **X**: save where you stand. **Y**: delete a saved spot (built-in spots can't be deleted) |
-| **Settings** | Fall mode, Skate 3 sounds, world collision, hit reactions, hide hat / props, **Card position** (move the menu, save to the ini) | **A** toggles |
+| **Settings** | Fall mode, **Speed boost** / **Jump boost** strength, Skate 3 sounds, world collision, hit reactions, hide hat / props, **Card position** (move the menu, save to the ini) | **A** toggles. On a boost row **D-pad left / right** changes it (speed 1 m/s, jump 5 m/s a step, up to 30 / 40), at once and saved to the ini |
 | **Park editor (free camera)** | Opens the park editor (ramps are in its palette) | See [build a skate park](#build-a-skate-park) |
 | **Debug** | Collision checks, logs, the world label camera and the rails editor | See below |
 
@@ -337,7 +337,7 @@ worth changing:
 | `pad_menu_start_dpad` | `left` | `right` swaps the start/stop and next-page D-pad directions |
 | `audio`, `audio_volume` | `1`, `1.0` | Skate 3 sounds on / off, volume |
 | `react_peds`, `react_cars`, `react_rumble` | `1` | Hit reactions for people, cars, controller rumble |
-| `boost_speed_mps`, `boost_jump_mps` | `6`, `25` | Strength of the speed and jump boosts |
+| `boost_speed_mps`, `boost_jump_mps` | `6`, `25` | Strength of the speed and jump boosts (also skate menu > Settings) |
 | `boost_speed_cooldown_ms`, `boost_jump_cooldown_ms` | `0` | Wait between boosts |
 | `gun_damage`, `gun_interval_ms`, `gun_reload_ms` | `40`, `160`, `1500` | Gun mode damage, time between shots, reload time |
 | `gun_drop_board` | `1` | Aiming while standing drops the board |

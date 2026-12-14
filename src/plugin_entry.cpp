@@ -4941,7 +4941,9 @@ void tick_body() {
         const uint16_t go_bit = sl ? kXDpadLeft : kXDpadRight, next_bit = sl ? kXDpadRight : kXDpadLeft;
         const char* go_n = sl ? "left" : "right";
         const char* next_n = sl ? "right" : "left";
-        if (b & kXLShoulder) {
+        if ((b & kXLShoulder) && pad_menu::lr_taken()) {  // 2026-12-14 (user): left / right step a Settings value
+            latched |= static_cast<uint16_t>(b & (kXDpadLeft | kXDpadRight));
+        } else if (b & kXLShoulder) {
             if ((rise & go_bit) && !(latched & go_bit)) {
                 if (skate_ui::menu_open()) LOGI("chord: LB + %s ignored (skate menu open)", go_n);
                 else if (p.skate != SkateState::off) LOGI("chord: LB + %s -> stop", go_n), r |= kRStop;
