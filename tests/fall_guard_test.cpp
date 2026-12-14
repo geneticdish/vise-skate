@@ -64,11 +64,15 @@ int main() {
     // boosted jumps from the floor (boost_jump_mps 25 default, 40 clamp): 32 / 82 m up, 5 / 8 s in the air
     CHECK(run(open, 0.3f, 25.0f, 0.0f, 8.0f) < 0);
     CHECK(run(open, 0.3f, 40.0f, 0.0f, 12.0f) < 0);
-    // the old rule (no takeoff floor known) fired on the same jump: the test can see the difference
-    CHECK(run(open, 0.3f, 25.0f, NAN, 8.0f) >= 0);
+    // no takeoff floor known (fired before 2026-12-14): GTA ground under the skater keeps the free-fall timer off
+    CHECK(run(open, 0.3f, 25.0f, NAN, 8.0f) < 0);
     // a boosted jump off a 10 m ledge, down to the street at 0 (the skater left the ledge at once)
     CHECK(run(open, 10.3f, 25.0f, 10.0f, 8.0f) < 0);
     CHECK(run(open, 10.3f, 40.0f, 10.0f, 12.0f) < 0);
+    // 2026-12-14: off a 60 / 100 m roof to the street: more than 1.5 s under the takeoff floor, but over GTA ground
+    CHECK(run(open, 60.3f, 25.0f, 60.0f, 15.0f) < 0);
+    CHECK(run(open, 100.3f, 40.0f, 100.0f, 20.0f) < 0);
+    CHECK(run(open, 60.3f, 0.0f, 60.0f, 10.0f) < 0);  // rolling off the roof edge, no boost
     // the build-b park "fall": airborne to z 7.05 from floor 1.27 under a deck at 9.72
     World park{};
     park.floor = 1.27f, park.ceiling = 9.72f;

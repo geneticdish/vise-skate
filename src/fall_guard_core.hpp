@@ -17,8 +17,8 @@ struct Timers {
 // One tick. `floor_near`: GTA floor within 3 m under the skater, at `under`. `above`: GTA ground probed down from
 // above the skater and the safe spot (NaN = none / not probed). `safe_z`: the last safe spot's ground (NaN = none).
 // Returns true when the guard should fire: more than `depth` below a surface for 0.25 s, unless that surface is a
-// ceiling; or falling (> 2 m/s down) with no floor within 3 m for `fall_s`, counted only once the skater is back
-// under the floor it last stood on.
+// ceiling; or falling (> 2 m/s down) with no floor within 3 m and no GTA ground under them for `fall_s`, counted only
+// once the skater is back under the floor it last stood on.
 inline bool step(Timers& t, float z, float dt, bool floor_near, float under, float above, float safe_z, float depth,
                  float fall_s) {
     if (floor_near && std::isfinite(under)) t.floor_top = std::isfinite(t.floor_top) ? std::max(t.floor_top, under) : under;
@@ -34,7 +34,10 @@ inline bool step(Timers& t, float z, float dt, bool floor_near, float under, flo
     // 2026-12-11: a jump (boost_jump_mps 25-40 = 32-82 m up) comes down for seconds with no floor within 3 m; above
     // the floor it took off from it is known air, not a fall
     const bool under_takeoff = !(z >= safe_z);
-    t.nofloor_s = (vz < -2.0f && !floor_near && under_takeoff) ? t.nofloor_s + dt : 0.0f;
+    // 2026-12-14: GTA ground found under the skater is a drop onto real ground however long (a boost off a roof); a
+    // fall-through sinks under that ground and the depth rule fires instead. Free fall counts only over no ground.
+    const bool over_ground = above <= z;  // NaN (none / not probed) compares false
+    t.nofloor_s = (vz < -2.0f && !floor_near && under_takeoff && !over_ground) ? t.nofloor_s + dt : 0.0f;
     t.falling = t.below_s > 0.1f || t.nofloor_s > 0.3f;
     return t.below_s > 0.25f || t.nofloor_s > fall_s;
 }

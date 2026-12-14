@@ -11,6 +11,7 @@
 #include "garments.hpp"
 #include "forge.hpp"  // 2026-12-09 forge: "Park editor (free camera)"
 #include "object_rails.hpp"
+#include "quickmenu.hpp"  // 2026-12-14 (user): Settings boost rows
 #include "reactions.hpp"  // 2026-12-09 nativebump: Hulk row
 #include "skate_ui.hpp"
 #include "world_cache.hpp"
@@ -35,7 +36,7 @@
 namespace pad_menu {
 namespace {
 
-constexpr uint16_t kXDpadUp = 0x0001, kXDpadDown = 0x0002, kXLShoulder = 0x0100, kXA = 0x1000, kXB = 0x2000,
+constexpr uint16_t kXDpadUp = 0x0001, kXDpadDown = 0x0002, kXDpadLeft = 0x0004, kXDpadRight = 0x0008, kXLShoulder = 0x0100, kXA = 0x1000, kXB = 0x2000,
                    kXX = 0x4000, kXY = 0x8000;
 constexpr uint16_t kNav = kXDpadUp | kXDpadDown | kXA | kXB | kXX | kXY;  // list pages: hidden from Skate / quick menu
 
@@ -85,6 +86,7 @@ enum class Kind : uint8_t {
     free_cam,   // World Labels free camera (Host::free_cam)
     ext,        // arg = row of ext_rows(ext_which(page))
     rail_ed,    // arg = rails::editor_row index
+    boost,      // 2026-12-14 (user): arg 0 speed, 1 jump; d-pad left / right steps it (quickmenu::step_boost_mps)
 };
 
 struct Item {
@@ -265,8 +267,10 @@ void build(List& l, int page, int level, bool view_on) {
         case kDebug: {
             if (page == kSettings && level == 0) {
                 std::snprintf(l.title, sizeof(l.title), "Settings");
-                std::snprintf(l.hint, sizeof(l.hint), "A toggle   B back");
+                std::snprintf(l.hint, sizeof(l.hint), "A toggle  < > change  B back");
                 add(l, Kind::dbg_wipeouts, 0, -1, "Fall mode: %s", wipeouts_name());
+                add(l, Kind::boost, 0, -1, "Speed boost: %g m/s  < >", quickmenu::boost_mps(false));
+                add(l, Kind::boost, 1, -1, "Jump boost: %g m/s  < >", quickmenu::boost_mps(true));
                 ExtRow rows[kMaxItems];
                 const int n = ext_rows(ext_which(page), rows, kMaxItems);
                 for (int i = 0; i < n; ++i) add(l, Kind::ext, i, rows[i].get ? (rows[i].get() ? 1 : 0) : -1, "%s", rows[i].text);
@@ -549,6 +553,9 @@ Host activate(const Item& it, bool view_on) {
             flash(ok ? "Saved to vise-skate.ini" : "Save FAILED (see the log)");
             return Host::none;
         }
+        case Kind::boost:
+            flash("D-pad left / right: change");
+            return Host::none;
         case Kind::none: break;
     }
     return Host::none;
@@ -594,6 +601,13 @@ bool menu_wanted() { return S().latched || S().toggle_req; }
 int page() { return S().page; }
 
 // aim cursor: 2026-12-09 (user) only while Debug's "Mark aimed object" row is selected (not every Debug row)
+bool lr_taken() {
+    const State& s = S();
+    if (!s.active || !s.latched) return false;
+    const int sel = s.sel[s.page][s.level[s.page] ? 1 : 0];
+    return sel >= 0 && sel < s.list.n && s.list.items[sel].kind == Kind::boost;
+}
+
 bool review_open() {
     const State& s = S();
     if (!s.active || s.page != kDebug || s.level[kDebug] != 0) return false;
@@ -707,6 +721,13 @@ TickOut tick(const TickIn& in) {
             // 2026-12-10 (user): on the collision rows X = skating, B = walking collision; B does not go back here
             // (Debug's collision rows are on level 0 anyway); B goes back on every other row
             coll_switch(s.list.items[sel].arg, rise & kXX ? diagcoll::kRide : rise & kXY ? diagcoll::kFall : diagcoll::kWalk);
+            build(s.list, s.page, s.level[s.page], in.view_on);
+        } else if ((rise & (kXDpadLeft | kXDpadRight)) && n > 0 && s.list.items[sel].kind == Kind::boost) {
+            // 2026-12-14 (user): plugin_entry leaves the LB + left / right chords alone on this row (lr_taken)
+            const bool jump = s.list.items[sel].arg == 1;
+            s.masked |= static_cast<uint16_t>(rise & (kXDpadLeft | kXDpadRight));
+            quickmenu::step_boost_mps(jump, rise & kXDpadRight ? 1 : -1);
+            flash("%s boost: %g m/s (saved)", jump ? "Jump" : "Speed", quickmenu::boost_mps(jump));
             build(s.list, s.page, s.level[s.page], in.view_on);
         } else if ((rise & kXX) && s.page == kTeleport) {  // 2026-12-10 (user): save the current spot
             out.host = Host::tp_add;

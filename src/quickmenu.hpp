@@ -79,6 +79,12 @@ void legend(hud_overlay::LegendIn& li);
 // True while a boost changed a runtime setting that is not restored yet (diagnostics).
 bool boost_active();
 
+// 2026-12-14 (user): the skate menu's Settings rows (pad_menu.cpp). The boost strength in m/s (jump: boost_jump_mps,
+// else boost_speed_mps); a step (+1 / -1: 1 m/s speed, 5 m/s jump, within the ini clamps) applies at once and is saved
+// to the ini. Tick only.
+float boost_mps(bool jump);
+void step_boost_mps(bool jump, int dir);
+
 int page();  // 2026-12-10 test bridge: the current quick page (0 = Ride)
 
 // Plugin unload (no runtime calls): logs a pending difficulty restore.

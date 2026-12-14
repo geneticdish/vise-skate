@@ -404,9 +404,10 @@ using SvSetDifficultyFn = std::uint32_t(__cdecl*)(void*, std::uint32_t);
 // 2026-12-09; overlay patch 0050; ABI stays 8). Adds *dv (GTA world, m/s, Z
 // up) to the riding board and skater before the next Skate solve; an upward
 // change on the ground launches through Skate's ordinary ground -> air path.
-// flags bit 0: only while a wheel touches the ground. Free-riding states only
-// (PhysicsGround, SlideGround, RevertGround, PhysicsAir); the outcome is in
-// the runtime log. Returns 1 when queued (0: null, non-finite or > 50 m/s).
+// flags bit 0: only while a wheel touches the ground. Riding, air and grind
+// states (PhysicsGround, SlideGround, RevertGround, PhysicsAir; 2026-12-14:
+// KnownAir, grinds with the horizontal part along the rail); refused when it
+// would take the deck past 60 m/s; the outcome is in the runtime log. Returns 1 when queued (0: null, non-finite or > 50 m/s).
 // Export: sv_add_velocity (resolve by name).
 using SvAddVelocityFn = std::uint32_t(__cdecl*)(void*, const SvVec3*, std::uint32_t);
 

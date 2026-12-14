@@ -3785,6 +3785,30 @@ void world_coll_tick() {
          ret != want ? ", MISMATCH: older runtime drops bit 2 (body off the world, cars too)" : "");
 }
 
+// 2026-12-14 (user): Skate's own air-time reset (300 frames = 5 s airborne -> back to the last checkpoint) cut every
+// 25-40 m/s jump boost short ("air reset" in skatev-runtime.log). Raised to 30 s once per runtime (a 40 m/s jump is
+// ~8 s in the air): still a backstop for a stuck or hovering skater the fall guard does not count (review 2026-12-14).
+void air_limit_tick() {
+    static void* sent = nullptr;
+    static void* warned = nullptr;
+    Runtime& r = g->run;
+    if (!r.live() || r.rt == sent) return;
+    auto fn = reinterpret_cast<SvSetAirLimitFn>(GetProcAddress(r.mod, "sv_set_air_limit"));
+    if (!fn) {
+        sent = r.rt;
+        return LOGW("air time: no sv_set_air_limit export (older runtime): Skate resets after 5 s in the air");
+    }
+    uint32_t ret = 0;
+    auto f = [&] { ret = fn(r.rt, 30.0f); };
+    if (!guarded(f)) { sent = r.rt; return runtime_fault("sv_set_air_limit"); }
+    if (ret == 1) {
+        sent = r.rt;
+        return LOGI("air time: Skate's air reset raised from 5 s to 30 s (sv_set_air_limit(30) -> 1)");
+    }
+    if (warned != r.rt) LOGW("air time: sv_set_air_limit(30) -> %u (not queued), retrying each tick", ret);
+    warned = r.rt;
+}
+
 // 2026-12-10 (user): Skate 3 camera Low / High (camera::g_type) -> sv_set_camera_type when it changes
 void cam_type_tick() {
     static int sent = 1;  // the runtime's default (High)
@@ -4926,7 +4950,9 @@ void tick_body() {
         const uint16_t go_bit = sl ? kXDpadLeft : kXDpadRight, next_bit = sl ? kXDpadRight : kXDpadLeft;
         const char* go_n = sl ? "left" : "right";
         const char* next_n = sl ? "right" : "left";
-        if (b & kXLShoulder) {
+        if ((b & kXLShoulder) && pad_menu::lr_taken()) {  // 2026-12-14 (user): left / right step a Settings value
+            latched |= static_cast<uint16_t>(b & (kXDpadLeft | kXDpadRight));
+        } else if (b & kXLShoulder) {
             if ((rise & go_bit) && !(latched & go_bit)) {
                 if (skate_ui::menu_open()) LOGI("chord: LB + %s ignored (skate menu open)", go_n);
                 else if (p.skate != SkateState::off) LOGI("chord: LB + %s -> stop", go_n), r |= kRStop;
@@ -5220,6 +5246,7 @@ void tick_body() {
         rt_verbose_tick();  // 0.8.0: debug toggle (default off)
         world_coll_tick();  // 2026-12-09 (user): Debug body / deck collision switches
         cam_type_tick();    // 2026-12-10 (user): camera Low / High
+        air_limit_tick();   // 2026-12-14 (user): no 5 s air reset (jump boost)
         stance_tick();      // 2026-12-10 (user): regular / goofy
         push_poll();  // 2026-12-09 clearfast: a push whose clearance ran on the job thread
         if (r & kRBake) bake::request_bake();

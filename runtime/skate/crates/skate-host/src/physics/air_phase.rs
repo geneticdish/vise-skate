@@ -1,3 +1,4 @@
+// Modified by xdyujx for GTA VI (vise-skate), 2026-12-14: a fresh velocity boost reaches the centre-of-mass seed (bridge::boost::com_seed). Apache-2.0, see runtime/NOTICE.
 //! PhysicsAir200 production lifecycle82D34388/82D346C0/82D346A0.
 //! Uses the live player, board, skeleton and selector; no alternate air solver.
 mod board;
@@ -50,7 +51,7 @@ pub(super) fn enter(physics: &mut GamePhysics, skater: &mut SkaterRuntime) -> Re
     };
     state.use_centre_of_mass_velocity = use_com;
     if use_com {
-        let mut velocity = frame.trajectory_velocity_608;
+        let mut velocity = super::bridge::boost::com_seed(&mut skater.skatev_boost_carry, physics.ticks, frame.trajectory_velocity_608);
         if frame.previous_physics_state_2504 == 500 {
             velocity[1] = AirMath.minimum_vminfp(velocity[1] * f32::from_bits(0x3f26_6666), 3.0);
         }
@@ -176,10 +177,11 @@ pub(super) fn advance(physics: &mut GamePhysics, skater: &mut SkaterRuntime) -> 
             state.selector_latch_174 = skater.trajectory.selector.all_predictions_missed();
         }
         if state.selector_latch_174 {
+            let velocity = super::bridge::boost::com_seed(&mut skater.skatev_boost_carry, physics.ticks, frame.trajectory_velocity_608);
             state.use_centre_of_mass_velocity = true;
             state.centre_of_mass_trajectory = AirTrajectory {
                 position: frame.trajectory_position_592,
-                velocity: frame.trajectory_velocity_608,
+                velocity,
                 acceleration: COM_ACCELERATION,
                 scalar_48: -1.0,
             };
