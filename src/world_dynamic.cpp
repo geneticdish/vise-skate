@@ -1149,6 +1149,18 @@ Track* obj_new(const ebounds::Obj& o, ULONGLONG now) {
                   t.id, o.pos.x, o.pos.y, o.pos.z, st.dyn ? "DYNAMIC" : "static", st.cached ? "cached" : "placement");
             break;
         }
+        // 2026-12-14 (review finding 2): a site's model near an active site that did not bind leaves the site's copy
+        // standing while this entity moves (and both static while still): say which site and why
+        for (size_t i = 0; t.site < 0 && i < s.sites.size(); ++i) {
+            const bsite::Site& st = s.sites[i];
+            if (!st.active || st.model != o.model || !bsite::same_site(st, o.model, p, 5.0f)) continue;
+            DLOGW("bridge site %zu %s: entity #%u of its model at (%.2f, %.2f, %.2f), %.2f m from the site origin, did NOT "
+                  "bind (%s): the site's static copy does not follow it", i, st.name.c_str(), t.id, o.pos.x, o.pos.y,
+                  o.pos.z, std::sqrt((p[0] - st.o[0]) * (p[0] - st.o[0]) + (p[1] - st.o[1]) * (p[1] - st.o[1]) +
+                                     (p[2] - st.o[2]) * (p[2] - st.o[2])),
+                  st.bound ? "the site is bound to another entity" : "farther than 1 m from the origin");
+            break;
+        }
     }
     return &t;
 }
@@ -1893,15 +1905,17 @@ bool obj_body(Track& t, SvDynamicBody& b, ULONGLONG now) {
 // The runtime collides with the host's file template only when no memory shape is in use, or the memory shape's box
 // matched the file's (a drawbridge leaf: Matched 0.09 m; a gate arm: Differ 13 m, memory raised while the file is
 // lowered [log build b, skatev-runtime.log 721.42]). Returns why a mover may not go static now (null: it may).
-// 2026-12-14 bridge sites: the two refusals that mean the site's file-template copy is wrong (the others wait)
+// 2026-12-14 bridge sites: refusals that mean the site's file-template copy is wrong, and the ones before a pose read
 constexpr const char* kNoDamaged = "fallen / knocked / own damaged shape";
 constexpr const char* kNoMemDiffers = "its memory shape differs from the file template";
+constexpr const char* kNoTemplate = "no raw file template";
+constexpr const char* kNoPose = "no pose";
 const char* static_refusal(const Track& t, void* rt) {
     State& s = S();
     const ebounds::Model* m = ebounds::model(t.model);
-    if (!m || m->tris.empty() || m->rejected) return "no raw file template";
+    if (!m || m->tris.empty() || m->rejected) return kNoTemplate;
     if (t.fallen || t.knocked || own_shape(t)) return kNoDamaged;
-    if (!t.axes_ok || !t.have_body) return "no pose";
+    if (!t.axes_ok || !t.have_body) return kNoPose;
     if (!s.installed_gen) return "runtime has no sv_installed_host_generation";  // else both channels for good
     if (!s.note_prop || s.props_off) return nullptr;  // live prop shapes off: the runtime uses the file template
     const auto it = s.mem.find(t.model);
@@ -1946,19 +1960,30 @@ void load_sites() {
 void save_site_poses() {
     const State& s = S();
     const std::wstring path = ebounds::dir() + L"\\bridge_poses.tsv", tmp = path + L".tmp";
+    std::string body =
+        "# vise-skate bridge sites: settled pose per site (model key, site origin, axes right / forward / up, origin); "
+        "written by the plugin, delete to fall back to the placement poses\n";
+    for (const bsite::Site& st : s.sites)
+        if (st.cached) body += bsite::cache_line(st);
+    bool ok = false;
     {
-        std::ofstream f(tmp, std::ios::trunc);
-        if (!f) {
-            DLOGW("bridge sites: cannot write %ls", tmp.c_str());
-            return;
-        }
-        f << "# vise-skate bridge sites: settled pose per site (model key, site origin, axes right / forward / up, "
-             "origin); written by the plugin, delete to fall back to the placement poses\n";
-        for (const bsite::Site& st : s.sites)
-            if (st.cached) f << bsite::cache_line(st);
+        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+        f.write(body.data(), static_cast<std::streamsize>(body.size()));
+        f.close();
+        ok = !f.fail();
+    }
+    // 2026-12-14 (review finding 4): a short tmp (full disk, I/O error) must not replace a good cache
+    WIN32_FILE_ATTRIBUTE_DATA fa{};
+    ok = ok && GetFileAttributesExW(tmp.c_str(), GetFileExInfoStandard, &fa) && fa.nFileSizeHigh == 0 &&
+         fa.nFileSizeLow == body.size();
+    if (!ok) {
+        DLOGW("bridge sites: writing %ls failed (stream or size, %zu bytes expected): the old bridge_poses.tsv is kept, "
+              "this session's settled poses stay in memory only", tmp.c_str(), body.size());
+        DeleteFileW(tmp.c_str());
+        return;
     }
     if (!MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING))
-        DLOGW("bridge sites: cannot replace %ls (error %lu)", path.c_str(), GetLastError());
+        DLOGW("bridge sites: cannot replace %ls (error %lu): the old file is kept", path.c_str(), GetLastError());
 }
 
 // Each tick: reach (with hysteresis) and the template load (ebounds' per-tick budget).
@@ -1998,6 +2023,7 @@ void promote_check(Track& t, ULONGLONG now, void* rt) {
     if (site) {  // 2026-12-14 (owner) bridge sites: start static at the site's pose, or take its copy out of the world
         const mover::Delta sd = mover::delta(site->pose, cur, 0);
         const bsite::File file = !no ? bsite::File::kTrue
+                                 : no == kNoTemplate || no == kNoPose     ? bsite::File::kNoPose
                                  : no == kNoDamaged || no == kNoMemDiffers ? bsite::File::kRefused
                                                                             : bsite::File::kPending;
         switch (bsite::on_bound(*site, t.promoted, file, cur)) {

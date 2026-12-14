@@ -85,7 +85,10 @@ int main() {
         st.gen = 7;
         CHECK(on_bound(st, false, File::kTrue, same) == Bind::kStartStatic);
         CHECK(on_bound(st, true, File::kTrue, moved) == Bind::kKeep);  // promoted: its own static_step demotes it
-        CHECK(on_bound(st, false, File::kPending, moved) == Bind::kKeep);  // no pose / memory not compared: wait
+        CHECK(on_bound(st, false, File::kNoPose, moved) == Bind::kKeep);  // no pose read yet: wait
+        // pose read, verdict pending (or never: no export / faulted): elsewhere goes at once, the same pose waits
+        CHECK(on_bound(st, false, File::kPending, moved) == Bind::kGoDynamic);
+        CHECK(on_bound(st, false, File::kPending, same) == Bind::kKeep);
         CHECK(on_bound(st, false, File::kRefused, same) == Bind::kGoDynamic);  // damaged / memory shape differs
         CHECK(on_bound(st, false, File::kTrue, moved) == Bind::kGoDynamic);
         st.dyn = true;
@@ -94,6 +97,33 @@ int main() {
         settle(st, moved);
         CHECK(emits(st, true) && st.ver == 2 && st.gen == 0 && st.cached);
         CHECK(on_bound(st, false, File::kTrue, moved) == Bind::kKeep);  // the new copy is not sent yet
+    }
+    {  // raised cache, lowered bridge (review finding 1, scenario A): the cache says 60 deg up, the entity is down.
+       // The raised copy (a wall across the road) leaves as soon as the entity's pose is read, verdict or not.
+        Site st = a;
+        mover::Pose raised = a.pose;
+        const float c = std::cos(1.0472f), s = std::sin(1.0472f);
+        for (int k = 0; k < 3; ++k) {
+            const float r = a.pose.ax[0][k], u = a.pose.ax[2][k];
+            raised.ax[0][k] = c * r + s * u, raised.ax[2][k] = -s * r + c * u;
+        }
+        uint64_t model = 0;
+        float o[3];
+        mover::Pose p;
+        settle(st, raised);
+        CHECK(parse_cache(cache_line(st), model, o, p));
+        Site next = a;  // the next session: placement row + the raised cache line
+        CHECK(apply_cache(next, model, o, p));
+        next.active = true, next.gen = 3;  // its raised copy is in the host world
+        CHECK(emits(next, true));
+        const mover::Pose lowered = a.pose;
+        CHECK(on_bound(next, false, File::kNoPose, lowered) == Bind::kKeep);
+        CHECK(on_bound(next, false, File::kPending, lowered) == Bind::kGoDynamic);
+        CHECK(on_bound(next, false, File::kTrue, lowered) == Bind::kGoDynamic);
+        next.dyn = true;
+        CHECK(!emits(next, true));  // the wall is out of the push
+        settle(next, lowered);      // it stood still dyn_mover_static_ms: lowered from now on (and cached)
+        CHECK(emits(next, true) && !mover::moved(mover::delta(lowered, next.pose, 0)));
     }
     std::printf(g_fail ? "bridge_sites_test: %d FAILED\n" : "bridge_sites_test: all passed\n", g_fail);
     return g_fail ? 1 : 0;

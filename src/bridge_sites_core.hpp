@@ -119,12 +119,16 @@ inline bool emits(const Site& s, bool template_ready) { return s.active && !s.dy
 // A bound entity's pose read, before its own promote / demote step. kStartStatic: it stands where the site's static
 // copy (already sent: gen) is, so it is static at once (no still timer); kGoDynamic: it stands elsewhere or its shape
 // is not the file template, the site's copy leaves the push and the entity is a dynamic body until it settles
-// (settle()). kPending (no pose yet, memory shape not compared yet): wait, the site's copy stays.
+// (settle()). kNoPose (no pose / template read yet): wait, the site's copy stays. kPending (the pose is read, the shape
+// verdict is not, or never comes: no verdict / installed-generation export, or it faulted): a pose elsewhere still
+// takes the copy out at once (review 2026-12-14 finding 1: a stale raised cache over a lowered bridge is a wall); the
+// same pose waits.
 enum class Bind { kKeep, kStartStatic, kGoDynamic };
-enum class File { kTrue, kPending, kRefused };
+enum class File { kTrue, kNoPose, kPending, kRefused };
 inline Bind on_bound(const Site& s, bool promoted, File file, const mover::Pose& live) {
-    if (promoted || s.dyn || file == File::kPending) return Bind::kKeep;
+    if (promoted || s.dyn || file == File::kNoPose) return Bind::kKeep;
     if (file == File::kRefused || mover::moved(mover::delta(s.pose, live, 0))) return Bind::kGoDynamic;
+    if (file == File::kPending) return Bind::kKeep;
     return s.gen ? Bind::kStartStatic : Bind::kKeep;
 }
 
