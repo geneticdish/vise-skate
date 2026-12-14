@@ -733,6 +733,7 @@ fn run(
     let mut prefs = SkaterPrefs::default();
     let mut last_speed = 0.0f32;
     let mut last_root = bevy_math::Vec3::ZERO;
+    let mut over_drop_tick = 0u64;
     let mut perf = Perf::new();
     let mut assist = BackwardsManAssist::new(BackwardsManConfig::default());
     let mut assist_packet = 0u32;
@@ -1698,12 +1699,20 @@ fn run(
             // A sudden stop while rolling (board caught on an edge): over 3 m/s
             // lost in one published frame, on the ground.
             let speed = snap.velocity.length();
-            if last_speed - speed > 3.0
-                && snap.state.contains("Ground")
-                && !snap.state.starts_with("Wipeout")
-            {
+            // GTA's own floor under the root (no bevels): an on-ground root far above it stands on added geometry (bowl lip, 2026-12-13).
+            let floor = crate::ground_at::at(snap.root, 3.0).map(|g| g.height);
+            let floor_text = floor.map_or("none within 3 m".to_string(), |z| format!("{z:.2}"));
+            let grounded = snap.state.contains("Ground") && !snap.state.starts_with("Wipeout");
+            if grounded && floor.is_none_or(|z| snap.root.z - z > 0.3) && snap.tick >= over_drop_tick + 120 {
+                over_drop_tick = snap.tick;
                 log(&format!(
-                    "stop tick={} pos=({:.2}, {:.2}, {:.2}) prev=({:.2}, {:.2}, {:.2}) speed {:.2} -> {:.2} state={}",
+                    "ground over a drop tick={} pos=({:.2}, {:.2}, {:.2}) map floor {floor_text} state={}",
+                    snap.tick, snap.root.x, snap.root.y, snap.root.z, snap.state
+                ));
+            }
+            if last_speed - speed > 3.0 && grounded {
+                log(&format!(
+                    "stop tick={} pos=({:.2}, {:.2}, {:.2}) prev=({:.2}, {:.2}, {:.2}) speed {:.2} -> {:.2} map floor {floor_text} state={}",
                     snap.tick,
                     snap.root.x,
                     snap.root.y,
