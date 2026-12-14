@@ -1,4 +1,4 @@
-// Modified by xdyujx for GTA VI (vise-skate), 2026-12-09: SK8V overlay patch 0050 (velocity boost; GTA VI port); 2026-12-10: patch 0054 (wipeout reasons). Apache-2.0, see runtime/NOTICE.
+// Modified by xdyujx for GTA VI (vise-skate), 2026-12-09: SK8V overlay patch 0050 (velocity boost; GTA VI port); 2026-12-10: patch 0054 (wipeout reasons); 2026-12-14: boost carry into the air COM seed. Apache-2.0, see runtime/NOTICE.
 //! The game's single skater: stock graph animation and its physical skeleton.
 //! Loading creates the real bodies from the animator's initial evaluated pose.
 use super::{
@@ -137,6 +137,9 @@ pub(crate) struct SkaterRuntime {
     pub skatev_boost: Option<super::bridge::boost::VelocityBoost>,
     /// SkateV velocity boost: what the last request did (taken by the host).
     pub skatev_boost_report: Option<super::bridge::boost::VelocityBoostReport>,
+    /// SkateV velocity boost (2026-12-14): a boost applied off the air (delta, tick), for
+    /// PhysicsAir's centre-of-mass seed, which reads the unboosted animation reckoning.
+    pub skatev_boost_carry: Option<([f32; 3], u64)>,
     pub board_possession_live: super::offboard::board_manager::runtime::LiveState,
 }
 
@@ -357,6 +360,7 @@ impl SkaterRuntime {
             skatev_launch_override: None,
             skatev_boost: None,
             skatev_boost_report: None,
+            skatev_boost_carry: None,
             board_possession_live: super::offboard::board_manager::runtime::LiveState::load(
                 &data, physics,
             )?,

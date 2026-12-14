@@ -1,4 +1,4 @@
-// Modified by xdyujx for GTA VI (vise-skate), 2026-12-09: new file, SK8V overlay patch 0050 (velocity boost; GTA VI port). Apache-2.0, see runtime/NOTICE.
+// Modified by xdyujx for GTA VI (vise-skate), 2026-12-09: new file, SK8V overlay patch 0050 (velocity boost; GTA VI port); 2026-12-14: carry into the air COM seed. Apache-2.0, see runtime/NOTICE.
 //! SkateV velocity boost (overlay patch 0050; GTA VI port, 2026-12-09).
 //!
 //! A host-requested one-shot velocity change (Skate world, m/s). `frame`
@@ -65,6 +65,25 @@ impl Session {
     }
 }
 
+/// A ground boost older than this many ticks no longer reaches a PhysicsAir COM seed.
+const CARRY_TICKS: u64 = 12;
+
+/// 2026-12-14: PhysicsAir seeds its centre-of-mass trajectory from the animation
+/// reckoning velocity (Processed 608), which a ground boost never reaches. When no
+/// landing is predicted (a high boost jump) the board is then driven to that seed
+/// and the boost is lost (25 m/s up became -24.6 m/s the next tick). `seed` plus
+/// the fresh ground boost, consumed once.
+pub(crate) fn com_seed(carry: &mut Option<([f32; 3], u64)>, tick: u64, mut seed: [f32; 4]) -> [f32; 4] {
+    if let Some((d, at)) = carry.take()
+        && tick.saturating_sub(at) <= CARRY_TICKS
+    {
+        for i in 0..3 {
+            seed[i] += d[i];
+        }
+    }
+    seed
+}
+
 /// States where the board rolls or flies freely (no rail, bail, off-board
 /// or scripted motion that would overwrite or fight the change).
 fn free_riding(state: PhysicalStateId) -> bool {
@@ -125,6 +144,9 @@ pub(crate) fn apply(physics: &mut GamePhysics, skater: &mut SkaterRuntime) {
             }
             // Re-predict the landing from the new velocity on the next tick.
             air.trajectory_query_countdown = 0;
+            skater.skatev_boost_carry = None;
+        } else {
+            skater.skatev_boost_carry = Some((boost.delta, physics.ticks));
         }
         let v = physics.board.bodies()[deck].rates.linear_velocity;
         report.deck_after = [v.x, v.y, v.z];

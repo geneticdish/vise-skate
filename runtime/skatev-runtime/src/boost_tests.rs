@@ -1,4 +1,4 @@
-// Modified by xdyujx for GTA VI (vise-skate), 2026-12-09: new file, tests of sv_add_velocity (GTA VI port; Apache-2.0, see NOTICE).
+// Modified by xdyujx for GTA VI (vise-skate), 2026-12-09: new file, tests of sv_add_velocity (GTA VI port; Apache-2.0, see NOTICE); 2026-12-14: 25 m/s jump test.
 //! Velocity boost (sv_add_velocity, overlay patch 0050; GTA VI port 2026-12-09)
 //! on a live Skate session over flat ground. Needs the converted Skate data:
 //! SKATEV_DATA_ROOT=<dir>\assets cargo test --release -p skatev-runtime
@@ -86,16 +86,35 @@ fn speed_boost_adds_horizontal_speed_on_the_ground() {
 #[ignore = "needs the converted Skate data (SKATEV_DATA_ROOT)"]
 fn jump_boost_launches_from_the_ground_higher_than_an_ollie() {
     let Some(root) = data_root() else { return eprintln!("SKATEV_DATA_ROOT unset: skipped") };
-    let mut s = session(&root);
+    let (rise, s, states) = jump(&root, 5.0, 180);
+    // 5 m/s up: v^2 / 2g ~ 1.27 m ballistic; an ollie measured +0.57 m in game.
+    assert!(rise > 0.9, "deck rose only {rise:.3} m");
+    assert!(s.pose().state != "WipeoutGround", "bailed: {states:?}");
+}
+
+/// 2026-12-14: at 25 m/s no landing is predicted, PhysicsAir falls back to its
+/// centre-of-mass trajectory, and that seed used to drop the boost (+0.41 m, bail).
+#[test]
+#[ignore = "needs the converted Skate data (SKATEV_DATA_ROOT)"]
+fn jump_boost_25_keeps_its_height_in_the_com_fallback() {
+    let Some(root) = data_root() else { return eprintln!("SKATEV_DATA_ROOT unset: skipped") };
+    let (rise, _, _) = jump(&root, 25.0, 420);
+    // 25 m/s up: v^2 / 2g ~ 32 m ballistic.
+    assert!(rise > 20.0, "deck rose only {rise:.3} m");
+}
+
+/// Ride, boost `up` m/s straight up, watch `ticks`: (deck peak rise, session, states).
+fn jump(root: &std::path::Path, up: f32, ticks: u32) -> (f32, Session, Vec<String>) {
+    let mut s = session(root);
     ride(&mut s, 60, 30);
     let before = sample(&s);
     eprintln!("before: {} v {:?} deck y {:.3}", before.state, before.v, before.deck_y);
     assert_eq!(before.state, "PhysicsGround");
-    assert!(s.queue_velocity_boost([0.0, 5.0, 0.0], true));
+    assert!(s.queue_velocity_boost([0.0, up, 0.0], true));
     let mut peak = before.deck_y;
     let mut states = Vec::new();
     let mut landed_at = None;
-    for t in 1..=180u32 {
+    for t in 1..=ticks {
         s.tick(Controls::default()).unwrap();
         if t == 1 {
             let report = s.take_velocity_boost_report().expect("report");
@@ -115,7 +134,5 @@ fn jump_boost_launches_from_the_ground_higher_than_an_ollie() {
     let rise = peak - before.deck_y;
     eprintln!("states {states:?}; deck peak {rise:+.3} m; back on the ground at +{landed_at:?} ticks");
     assert!(states.iter().any(|s| s == "PhysicsAir"), "never left the ground: {states:?}");
-    // 5 m/s up: v^2 / 2g ~ 1.27 m ballistic; an ollie measured +0.57 m in game.
-    assert!(rise > 0.9, "deck rose only {rise:.3} m");
-    assert!(s.pose().state != "WipeoutGround", "bailed: {states:?}");
+    (rise, s, states)
 }

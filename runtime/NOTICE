@@ -29,6 +29,9 @@ Modified by xdyujx for GTA VI (vise-skate), 2026-12-09:
     physics instance -> archetype, shadow comparison with the file templates, on mode uses them): skatev-runtime/src/
     prop_shapes.rs (new), static_bounds.rs (decode_bound, prop rule set, type 13 box), dynamic.rs (Templates),
     lib.rs (sv_note_prop_entity export), include/skatev_runtime.h (SvNotePropEntityFn).
+  - 2026-12-14: velocity boost carried into PhysicsAir's centre-of-mass seed (a ground boost with no predicted landing
+    was dropped): skate/crates/skate-host/src/physics/bridge/boost.rs, air_phase.rs, skater.rs;
+    skatev-runtime/src/boost_tests.rs.
   - vendoring: skate/ holds the Skate engine already patched (the mashup's skate/ at ab43b8a + patches/skate
     0001-0053, as SK8V's tools/prepare-skate-overlay.ps1 materialises it into build/overlay/skate; the patches are
     kept in patches/skate for reference and are NOT to be applied again); Cargo.toml is SK8V's rust/Cargo.toml without
