@@ -34,6 +34,8 @@ Modified by xdyujx for GTA VI (vise-skate), 2026-12-09:
     skatev-runtime/src/boost_tests.rs.
   - 2026-12-14: velocity boost in KnownAir (back to PhysicsAir) and on rails (along the rail): .../bridge/boost.rs,
     .../grind/runtime.rs (rail_direction); skatev-runtime/src/lib.rs, include/skatev_runtime.h (docs), boost_tests.rs.
+  - 2026-12-14: velocity boost capped at a 60 m/s deck speed, a failed KnownAir -> PhysicsAir force passed up:
+    .../bridge/boost.rs, .../physics/frame.rs; boost_tests.rs.
   - vendoring: skate/ holds the Skate engine already patched (the mashup's skate/ at ab43b8a + patches/skate
     0001-0053, as SK8V's tools/prepare-skate-overlay.ps1 materialises it into build/overlay/skate; the patches are
     kept in patches/skate for reference and are NOT to be applied again); Cargo.toml is SK8V's rust/Cargo.toml without

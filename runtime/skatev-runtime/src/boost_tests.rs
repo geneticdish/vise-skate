@@ -170,11 +170,14 @@ fn jump_boost_in_the_air_adds_height() {
     assert!(s.queue_velocity_boost([0.0, 5.0, 0.0], true));
     let mut peak = start;
     let mut boosted = false;
+    let mut forced = false;
     for t in 1..=300u32 {
         s.tick(Controls::default()).unwrap();
         if let Some(r) = s.take_velocity_boost_report() {
             eprintln!("+{t}: report {r:?}");
             assert!(r.applied, "{}", r.reason);
+            // the second boost went through the forced KnownAir -> PhysicsAir path
+            forced |= boosted && r.state == "KnownAir";
         }
         let a = sample(&s);
         peak = peak.max(a.deck_y);
@@ -187,6 +190,20 @@ fn jump_boost_in_the_air_adds_height() {
     let rise = peak - start;
     eprintln!("air boost: deck peak {rise:+.3} m, ends in {}", s.pose().state);
     assert!(boosted, "never reached KnownAir");
-    // 5 m/s then +10 m/s near the start of the arc: well over the 1.34 m of the first jump alone
-    assert!(rise > 4.0, "deck rose only {rise:.3} m");
+    assert!(forced, "the second boost was not applied in KnownAir");
+    // 5 m/s then +10 m/s near the start of the arc: measured +11.4 m; > 8 fails if a good part of the 10 m/s is lost
+    assert!(rise > 8.0, "deck rose only {rise:.3} m");
+}
+
+/// 2026-12-14 (review): stacked air boosts stop at a 60 m/s deck speed; slowing down is always allowed.
+#[test]
+fn boost_speed_cap() {
+    use skate_host::bridge::boost::over_speed_cap;
+    assert!(!over_speed_cap([0.0, 0.0, 0.0], [0.0, 40.0, 0.0]));
+    assert!(!over_speed_cap([10.0, 25.0, 0.0], [0.0, 25.0, 0.0]));
+    assert!(over_speed_cap([0.0, 45.0, 0.0], [0.0, 25.0, 0.0]));
+    assert!(over_speed_cap([50.0, 0.0, 0.0], [0.0, 40.0, 0.0]));
+    // already over the cap (a long fall): a boost that slows it is fine, one that adds is not
+    assert!(!over_speed_cap([0.0, -70.0, 0.0], [0.0, 25.0, 0.0]));
+    assert!(over_speed_cap([0.0, 70.0, 0.0], [0.0, 1.0, 0.0]));
 }

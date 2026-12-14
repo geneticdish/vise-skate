@@ -1,4 +1,4 @@
-// Modified by xdyujx for GTA VI (vise-skate), 2026-12-09: new file, SK8V overlay patch 0050 (velocity boost; GTA VI port); 2026-12-14: carry into the air COM seed. Apache-2.0, see runtime/NOTICE.
+// Modified by xdyujx for GTA VI (vise-skate), 2026-12-09: new file, SK8V overlay patch 0050 (velocity boost; GTA VI port); 2026-12-14: carry into the air COM seed, KnownAir / rails, 60 m/s cap, errors passed up. Apache-2.0, see runtime/NOTICE.
 //! SkateV velocity boost (overlay patch 0050; GTA VI port, 2026-12-09).
 //!
 //! A host-requested one-shot velocity change (Skate world, m/s). `frame`
@@ -108,8 +108,18 @@ pub fn along_rail(d: [f32; 3], rail: [f32; 4]) -> [f32; 3] {
     [a * u[0], a * u[1] + d[1], a * u[2]]
 }
 
-pub(crate) fn apply(physics: &mut GamePhysics, skater: &mut SkaterRuntime) {
-    let Some(mut boost) = skater.skatev_boost.take() else { return };
+/// 2026-12-14 (review): air boosts with cooldown 0 could stack without limit (tunnelling, past the 61.9 m/s wipeout).
+const MAX_DECK_SPEED: f32 = 60.0;
+
+/// The boost would take the deck above `MAX_DECK_SPEED` and faster than it already is (slowing down is always allowed).
+pub fn over_speed_cap(v: [f32; 3], d: [f32; 3]) -> bool {
+    let len = |a: [f32; 3]| (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
+    let after = len([v[0] + d[0], v[1] + d[1], v[2] + d[2]]);
+    after > MAX_DECK_SPEED && after > len(v)
+}
+
+pub(crate) fn apply(physics: &mut GamePhysics, skater: &mut SkaterRuntime) -> Result<(), String> {
+    let Some(mut boost) = skater.skatev_boost.take() else { return Ok(()) };
     let mut state = skater.player_state.current();
     let deck = skate_core::physics::board::BodyId::Deck.index();
     let v = physics.board.bodies()[deck].rates.linear_velocity;
@@ -132,21 +142,28 @@ pub(crate) fn apply(physics: &mut GamePhysics, skater: &mut SkaterRuntime) {
     } else {
         ""
     };
-    // 2026-12-14 (user): KnownAir drives the board along its selected trajectory, which would undo the change: back to
-    // PhysicsAir, which flies the boosted velocity and predicts a new landing next tick.
-    if report.reason.is_empty() && state == PhysicalStateId::KnownAir {
-        skater.trajectory.selector.reset();
-        match super::super::player_state::force(physics, skater, PhysicalStateId::PhysicsAir) {
-            Ok(()) => state = PhysicalStateId::PhysicsAir,
-            Err(_) => report.reason = "KnownAir -> PhysicsAir refused",
-        }
-    }
     if report.reason.is_empty() && state.is_grind() {
         match skater.grind.rail_direction() {
             Some(rail) => boost.delta = along_rail(boost.delta, rail),
             None => report.reason = "grind without a rail direction",
         }
         report.delta = boost.delta;
+    }
+    if report.reason.is_empty() && over_speed_cap(report.deck_before, boost.delta) {
+        report.reason = "deck speed would pass the 60 m/s boost cap";
+    }
+    // 2026-12-14 (user): KnownAir drives the board along its selected trajectory, which would undo the change: back to
+    // PhysicsAir, which flies the boosted velocity and predicts a new landing next tick.
+    if report.reason.is_empty() && state == PhysicalStateId::KnownAir {
+        skater.trajectory.selector.reset();
+        // A failed force can leave the transition half done (state published, enter not run): stop the tick like every
+        // other transition does.
+        if let Err(e) = super::super::player_state::force(physics, skater, PhysicalStateId::PhysicsAir) {
+            report.reason = "KnownAir -> PhysicsAir failed";
+            skater.skatev_boost_report = Some(report);
+            return Err(format!("velocity boost: KnownAir -> PhysicsAir: {e}"));
+        }
+        state = PhysicalStateId::PhysicsAir;
     }
     if report.reason.is_empty() {
         let [dx, dy, dz] = boost.delta;
@@ -180,4 +197,5 @@ pub(crate) fn apply(physics: &mut GamePhysics, skater: &mut SkaterRuntime) {
         report.applied = true;
     }
     skater.skatev_boost_report = Some(report);
+    Ok(())
 }
