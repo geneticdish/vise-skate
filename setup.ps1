@@ -415,7 +415,10 @@ try {
             Invoke-GenTool 'world-index' @(Join-Path $Gen 'work\extracted\_analysis\objrails\placements.sqlite') 'gen_skate_object_rails.py' @('index', '--jobs', "$jobs") @('placement-index', '--jobs', "$jobs")
             Invoke-GenTool 'world-cache' @(Join-Path $world 'worldcache\index.tsv') 'gen_skate_world_cache.py' @('--jobs', "$jobs", '--out', (Join-Path $world 'worldcache')) @('world-cache', '--jobs', "$jobs", '--out', (Join-Path $world 'worldcache'))
             Invoke-GenTool 'world-rails' @(Join-Path $world 'rails_prebake') 'gen_skate_map_rails.py' @('--jobs', "$jobs", '--out', (Join-Path $world 'rails_prebake')) @('map-rails', '--jobs', "$jobs", '--out', (Join-Path $world 'rails_prebake'))
-            Invoke-GenTool 'world-bounds' @(Join-Path $world 'bounds\index.tsv') 'gen_skate_entity_bounds.py' @('--vehicles', '--out', (Join-Path $world 'bounds')) @('entity-bounds', '--vehicles', '--out', (Join-Path $world 'bounds'))
+            # bridges.tsv (the bridge sites) only comes from vise-skate-gen: an older world-bounds run reruns for it (templates are kept)
+            $boundsOut = @(Join-Path $world 'bounds\index.tsv')
+            if (-not ($PythonGen -or $PythonWorldData) -and (Test-Path $GenTool)) { $boundsOut += Join-Path $world 'bounds\bridges.tsv' }
+            Invoke-GenTool 'world-bounds' $boundsOut 'gen_skate_entity_bounds.py' @('--vehicles', '--out', (Join-Path $world 'bounds')) @('entity-bounds', '--vehicles', '--out', (Join-Path $world 'bounds'))
         }
     }
 

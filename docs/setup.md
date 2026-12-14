@@ -3,7 +3,7 @@
 What you need, what the setup wizard does, what it downloads, and the same setup by hand. For players the short
 version is in the [README](../README.md). Building the plugin from source: [building.md](building.md).
 
-Version 0.13.1. Built for and tested only on GTA VI **Xbox Series build 1.0.2.1** run on PC
+Version 0.14.0. Built for and tested only on GTA VI **Xbox Series build 1.0.2.1** run on PC
 through a runtime that loads VISE (larp, vodka, ...).
 
 - **Offline, single-player use only.** Nothing here touches online play.
@@ -115,7 +115,8 @@ The same progress shows in a console: `.\setup.ps1` draws a step list and bars. 
 static collision, decoded offline from the game's `.zbn` bounds into 64 m tiles) is the world collision source: the
 plugin streams the tiles near the player as exact triangles. `-WorldData` builds it, plus map-wide grind rails and
 vehicle / prop collision templates, into `generated/world/` (about 5-10 minutes with the Rust generators, about 2 GB); `install.ps1` then installs
-them. Without it the plugin falls back to live sampling (heightfield, wall rays) around the player. (The older
+them (the templates step also writes `bridges.tsv`, the placements of the bridge pieces the plugin's bridge sites need; a
+setup from before 0.14.0 reruns that step once for it). Without it the plugin falls back to live sampling (heightfield, wall rays) around the player. (The older
 skate-park prebake cells are retired: they overrode the world cache; `bake_prebake=0` in the ini.)
 
 **Skate 3 data: `.\setup.ps1 -SkateData`.** Converts Skate 3 for Xbox 360, dumped from your own disc (`SkateDisc`: the ISO, e.g. `Skate3.iso`, or its

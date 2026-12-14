@@ -44,6 +44,54 @@ pub struct Opts {
     pub out: PathBuf,
     pub vehicles: bool,
     pub force: bool,
+    /// placements.sqlite of `placement-index`: where bridges.tsv's rows come from
+    pub placements: PathBuf,
+}
+
+/// bridges.tsv (the plugin's bridge sites): one row per placement of a bridge leaf fragment (prefab_am_bridge_*_slod;
+/// `_slod2` is a LOD never seen as a live entity), "key64\tx\ty\tz\tqx\tqy\tqz\tqw\tname". Placements with a scale
+/// other than 1 are left out (the plugin assumes 1). Returns the row count.
+fn write_bridges(db: &Path, idx: &HashMap<u64, (String, String)>, out: &Path) -> Result<usize> {
+    let con = rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let mut q = con.prepare("SELECT x, y, z, qx, qy, qz, qw, sxy, sz FROM p WHERE n64 = ? ORDER BY x, y, z")?;
+    let mut keys: Vec<(&str, u64)> = idx.iter().filter(|(_, (n, _))| n.starts_with("prefab_am_bridge_") && n.ends_with("_slod")).map(|(&k, (n, _))| (n.as_str(), k)).collect();
+    keys.sort();
+    let mut rows = vec!["# vise-skate bridge sites: key64\tx\ty\tz\tqx\tqy\tqz\tqw (ymap rotation)\tname; vise-skate-gen entity-bounds, from placements.sqlite".to_string()];
+    for (name, key) in keys {
+        let mut r = q.query([crate::placement::hexkey(key)])?;
+        while let Some(row) = r.next()? {
+            let v: Vec<f64> = (0..9).map(|i| row.get(i)).collect::<rusqlite::Result<_>>()?;
+            if (v[7] - 1.0).abs() > 1e-3 || (v[8] - 1.0).abs() > 1e-3 {
+                continue;
+            }
+            rows.push(format!("{key:016X}\t{:.2}\t{:.2}\t{:.2}\t{:.4}\t{:.4}\t{:.4}\t{:.4}\t{name}", v[0], v[1], v[2], v[3], v[4], v[5], v[6]));
+        }
+    }
+    let n = rows.len() - 1;
+    std::fs::write(out.join("bridges.tsv"), rows.join("\n") + "\n")?;
+    Ok(n)
+}
+
+#[cfg(test)]
+#[test]
+fn bridges_tsv_rows() {
+    let dir = std::env::temp_dir().join(format!("vsg-bridges-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("p.sqlite");
+    let _ = std::fs::remove_file(&db);
+    let con = rusqlite::Connection::open(&db).unwrap();
+    con.execute("CREATE TABLE p (n64 TEXT, x REAL, y REAL, z REAL, qx REAL, qy REAL, qz REAL, qw REAL, sxy REAL, sz REAL)", []).unwrap();
+    for (k, x, s) in [(1u64, 10.0, 1.0), (1, 20.0, 1.0), (1, 30.0, 2.0), (2, 40.0, 1.0), (3, 50.0, 1.0)] {
+        con.execute("INSERT INTO p VALUES (?,?,?,?,0,0,0,1,?,1)", rusqlite::params![crate::placement::hexkey(k), x, 1.0, 2.0, s]).unwrap();
+    }
+    drop(con);
+    let n = |s: &str| (s.to_string(), "a".to_string());
+    let idx: HashMap<u64, (String, String)> = [(1, n("prefab_am_bridge_01a_slod")), (2, n("prefab_am_bridge_17_slod2")), (3, n("prefab_am_bench"))].into();
+    assert_eq!(write_bridges(&db, &idx, &dir).unwrap(), 2); // the scaled placement, the slod2 and the non-bridge are out
+    let t = std::fs::read_to_string(dir.join("bridges.tsv")).unwrap();
+    let rows: Vec<&str> = t.lines().filter(|l| !l.starts_with('#')).collect();
+    assert_eq!(rows, ["0000000000000001\t10.00\t1.00\t2.00\t0.0000\t0.0000\t0.0000\t1.0000\tprefab_am_bridge_01a_slod", "0000000000000001\t20.00\t1.00\t2.00\t0.0000\t0.0000\t0.0000\t1.0000\tprefab_am_bridge_01a_slod"]);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 // ---- vector helpers (the generator's own norm: zero vector below 1e-12) ----
@@ -990,6 +1038,11 @@ pub fn run(game: &Game, opts: &Opts, log: &Log, prog: &Progress) -> Result<()> {
     let mut names = vec!["# key64\tname (gen_skate_entity_bounds.py: wanted + marked + prop set)".to_string()];
     names.extend(nkeys.iter().filter_map(|k| idx.get(k).map(|(n, _)| format!("{k:016X}\t{n}"))));
     std::fs::write(out.join("names.tsv"), crlf(&names))?;
+    if opts.placements.exists() {
+        log.line(&format!("bridges.tsv: {} bridge placements", write_bridges(&opts.placements, &idx, out)?));
+    } else {
+        log.line(&format!("WARNING: no {}: no bridges.tsv (run placement-index first); the plugin finds bridges by its prop scan only", opts.placements.display()));
+    }
     for (low, n) in &lows {
         if n.len() > 1 {
             log.line(&format!("WARNING: low32 {low:08x} shared by {n:?} (the runtime keys templates by the low 32 bits)"));

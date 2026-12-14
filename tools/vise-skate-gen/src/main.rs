@@ -9,7 +9,8 @@
 //!                                             map grind rails, SKRL cells (gen_skate_map_rails.py; same options)
 //!   vise-skate-gen entity-bounds [--out DIR] [--vehicles] [--force]
 //!                                             car / prop collision templates: <key64>.svwc + .rails, index.tsv,
-//!                                             names.tsv (gen_skate_entity_bounds.py; default --out: <VISE folder>\
+//!                                             names.tsv, bridges.tsv (the bridge sites, from placement-index's
+//!                                             placements.sqlite; the rest as gen_skate_entity_bounds.py; default --out: <VISE folder>\
 //!                                             plugins\skate\cache\bounds with VISE_SKATE_BIN, else generated/world/bounds)
 //!   vise-skate-gen board-zdr                  the board model generated/mods/stream/vise_skate/mint_skateboards_dsp_01a.zdr
 //!                                             (gen_skateboard_zdr.py)
@@ -295,6 +296,7 @@ fn real_main() -> Result<()> {
                 }),
                 vehicles: a.flag("--vehicles"),
                 force: a.flag("--force"),
+                placements: gen.join("work").join("extracted").join("_analysis").join("objrails").join("placements.sqlite"),
             };
             a.done()?;
             let log = Log::new(&opts.out.join("gen.log"))?;
