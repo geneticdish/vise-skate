@@ -20,8 +20,10 @@ int main() {
     for (uint32_t s : {100u, 103u, 104u, 105u, 200u, 202u, 400u, 405u, 600u, 602u}) CHECK(riding_state(s));
     // walking: wipeouts, biped (incl. LandingOnDeck), sleeping / teleporting, no state, unknown
     for (uint32_t s : {0u, 106u, 300u, 500u, 501u, 502u, 503u, 700u, 701u, 702u}) CHECK(!riding_state(s));
-    // defaults = the old Auto: riding = body cars only + deck (6), walking = body world + deck (3); ped off
-    CHECK(world_mask(true) == 6u && world_mask(false) == 3u);
+    // Deck contacts default off while riding and on while walking or falling.
+    CHECK(world_mask(kRide) == 4u && world_mask(kWalk) == 3u && world_mask(kFall) == 3u);
+    g_skate[kDeck] = 1;
+    CHECK(world_mask(kRide) == 6u);
     CHECK(!on(kPed, true) && !on(kPed, false));
     CHECK(world_mask(kOn, true) == 3u && world_mask(kCars, false) == 4u && world_mask(kOff, true) == 2u);
     // the skating and walking values are independent

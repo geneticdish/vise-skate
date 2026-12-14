@@ -181,6 +181,8 @@ if(VISE_SKATE_TESTS)
         target_compile_options(auto_coll_test PRIVATE /W4 /permissive- /utf-8 /EHsc)
     endif()
     # 2026-12-10 (user): mover / fixed / prop tiers by model name, pose deltas, derived turn speed (mover_core.hpp)
+    add_test(NAME auto_coll_test COMMAND auto_coll_test)
+
     add_executable(mover_core_test tests/mover_core_test.cpp)
     target_compile_features(mover_core_test PRIVATE cxx_std_20)
     if(MSVC)
