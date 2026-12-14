@@ -118,9 +118,11 @@ struct Obj {
     bool marked = false;  // a user-marked model (marked.tsv)
     bool extra = false;   // 2026-12-11 bnd_props_all: returned only because of it (no other rule makes it a body)
 };
-// mover_extra (2026-12-14): movers are listed out to radius + mover_extra, everything else within radius; where that
-// wider circle holds 256+ entities (the native's cap, enumeration order) it scans radius only, so near props stay.
-bool scan_objects(const vise::Vec3& at, float radius, int max, std::vector<Obj>& out, float mover_extra = 0);
+// count_out (2026-12-14): the native's entity count (-1: failed). At its cap (256) most items come back unusable
+// [game: vise.log 2026-12-14 :32886 / :37114, 16 of 256 became bodies], so a capped scan is not a reliable finder.
+bool scan_objects(const vise::Vec3& at, float radius, int max, std::vector<Obj>& out, int* count_out = nullptr);
+// 2026-12-14 bridge sites: the bounds cache folder (bridges.tsv, bridge_poses.tsv live there)
+const std::wstring& dir();
 
 // 2026-12-09 dynobj: objects of this model become dynamic bodies: a 'prop' template, any object template with
 // bnd_objects_all, or a model the user marked as solid (marked.tsv; exact template when listed, else the model box).

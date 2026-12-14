@@ -70,7 +70,7 @@ struct State {
     std::unordered_map<uint64_t, unsigned char> tiers;   // 2026-12-10 (user): tier per model key (cached)
     int loads_left = 0;
     uint32_t copied = 0, copy_failed = 0, collisions = 0, loads = 0, load_us_max = 0;
-    uint32_t scans = 0, scan_failed = 0, scan_seen = 0, scan_dense = 0;  // scan_dense 2026-12-14: wide mover scans at the 256 cap
+    uint32_t scans = 0, scan_failed = 0, scan_seen = 0;
     LARGE_INTEGER freq{};
 };
 
@@ -472,6 +472,8 @@ Status status(uint64_t key) {
     return s.models[key].copied ? kReady : kNone;
 }
 
+const std::wstring& dir() { return S().dir; }
+
 const Model* model(uint64_t key) {
     State& s = S();
     auto it = s.models.find(key);
@@ -521,34 +523,32 @@ bool note_dims(uint64_t key, const float lo[3], const float hi[3]) {
     return !m->rejected;
 }
 
-bool scan_objects(const vise::Vec3& at, float radius, int max, std::vector<Obj>& out, float mover_extra) {
+bool scan_objects(const vise::Vec3& at, float radius, int max, std::vector<Obj>& out, int* count_out) {
     State& s = S();
     ++s.scans;
-    uint64_t set = 0;
-    float r = radius + std::max(mover_extra, 0.0f);
-    int count = -1;
-    for (;;) {
-        vise::NativeCall c;
-        c.push_i32(1);
-        if (!nat(nh::CREATE_ITEMSET, c, "CREATE_ITEMSET")) return ++s.scan_failed, false;
-        set = c.return_u64(0);
-        vise::NativeCall v;
-        v.push_u64(set);
-        if (!nat(nh::IS_ITEMSET_VALID, v, "IS_ITEMSET_VALID") || !v.return_bool(0)) return ++s.scan_failed, false;
-        vise::NativeCall q;
-        q.push_vec3(at);
-        q.push_f32(r);
-        q.push_u64(set);
-        q.push_i32(3);
-        count = nat(nh::GET_ENTITIES_NEAR_POINT, q, "_GET_ENTITIES_NEAR_POINT") ? q.return_i32(0) : -1;
-        // 2026-12-14: at the native's 256 cap the wider mover circle would push out near props: scan radius only
-        if (count < 256 || r <= radius) break;
-        ++s.scan_dense;
+    if (count_out) *count_out = -1;
+    vise::NativeCall c;
+    c.push_i32(1);
+    if (!nat(nh::CREATE_ITEMSET, c, "CREATE_ITEMSET")) return ++s.scan_failed, false;
+    const uint64_t set = c.return_u64(0);
+    vise::NativeCall v;
+    v.push_u64(set);
+    if (!nat(nh::IS_ITEMSET_VALID, v, "IS_ITEMSET_VALID")) {
+        // 2026-12-14 (review): the set was created but its check did not run: free it (an answered "not valid" set
+        // holds nothing, so it is left alone)
         vise::NativeCall d;
         d.push_u64(set);
         nat(nh::DESTROY_ITEMSET, d, "DESTROY_ITEMSET");
-        r = radius;
+        return ++s.scan_failed, false;
     }
+    if (!v.return_bool(0)) return ++s.scan_failed, false;
+    vise::NativeCall q;
+    q.push_vec3(at);
+    q.push_f32(radius);
+    q.push_u64(set);
+    q.push_i32(3);
+    const int count = nat(nh::GET_ENTITIES_NEAR_POINT, q, "_GET_ENTITIES_NEAR_POINT") ? q.return_i32(0) : -1;
+    if (count_out) *count_out = count;
     bool ok = count >= 0;
     for (int i = 0; i < std::min(count, 256) && static_cast<int>(out.size()) < max; ++i) {
         vise::NativeCall it;
@@ -591,19 +591,15 @@ bool scan_objects(const vise::Vec3& at, float radius, int max, std::vector<Obj>&
         const vise::Vec3 p = nat(nh::GET_ENTITY_COORDS, pc, "GET_ENTITY_COORDS") ? pc.return_vec3(0)
                                                                                  : vise::Vec3{NAN, NAN, NAN};
         if (!std::isfinite(p.x + p.y + p.z)) continue;
-        if (r > radius && tier(model) != mover::kMover) {  // 2026-12-14: only movers come from the wider ring
-            const float dx = p.x - at.x, dy = p.y - at.y, dz = p.z - at.z;
-            if (dx * dx + dy * dy + dz * dz > radius * radius) continue;
-        }
         out.push_back({h, model, p, is_marked, extra});
     }
     vise::NativeCall d;
     d.push_u64(set);
     nat(nh::DESTROY_ITEMSET, d, "DESTROY_ITEMSET");
     if (s.scans == 1 || (s.scans % 120) == 0)
-        BLOGI("object scan %u at (%.1f, %.1f, %.1f) r %.1f m (props %.1f): %d entities, %zu become bodies (prop template "
-              "or marked; %u scans failed, %u wide mover scans fell back to the props radius at the 256 cap so far)",
-              s.scans, at.x, at.y, at.z, r, radius, count, out.size(), s.scan_failed, s.scan_dense);
+        BLOGI("object scan %u at (%.1f, %.1f, %.1f) r %.1f m: %d entities, %zu become bodies (prop template or marked; "
+              "%u scans failed so far)",
+              s.scans, at.x, at.y, at.z, radius, count, out.size(), s.scan_failed);
     if (!ok) ++s.scan_failed;
     return ok;
 }
