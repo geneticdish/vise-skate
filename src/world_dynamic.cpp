@@ -36,6 +36,7 @@
 #include "object_rails.hpp"   // 2026-12-09 rail-editor: user rails may replace a model's auto lips
 #include "ped_shapes_core.hpp"  // 2026-12-09 dynbounds: ped body parts (capsules / rounded boxes) for sv_set_ped_parts
 #include "mover_core.hpp"       // 2026-12-10 (user): mover / fixed tiers, pose deltas, derived turn speed
+#include "bridge_sites_core.hpp"  // 2026-12-14 (owner): bridges as world collision with a cached pose
 #include "board.hpp"            // 2026-12-11 live prop shapes: board::game_image (build-checked image base)
 #include "stats.hpp"            // 2026-12-11 live stats
 #include "prop_gate.hpp"        // 2026-12-11 bnd_props_all: load gate (near ring + velocity cone)
@@ -152,7 +153,7 @@ struct Cfg {
     int mover_ms = 100;            // dyn_mover_ms: mover re-read while it moved in the last dyn_mover_idle_ms
     int mover_idle_ms = 3000;      // dyn_mover_idle_ms
     int mover_max_per_tick = 8;    // dyn_mover_max_per_tick: mover re-finds per tick
-    int tri_budget_movers = 24000; // bnd_tri_budget_movers: movers' own template triangle budget
+    int tri_budget_movers = 64000; // bnd_tri_budget_movers: movers' own template triangle budget
     int mover_static_ms = 3000;    // 2026-12-11 dyn_mover_static_ms: a mover still this long goes static (0 never)
     float knock_max_m = 4.0f;      // react_knock_max_m: never knock a model whose longest side is over this
 };
@@ -226,6 +227,7 @@ struct Track {
     vise::Vec3 sorg{};
     bool extra = false;          // 2026-12-11 bnd_props_all: loaded by the gate only (dropped when it leaves it)
     bool ledgered = false;       // 2026-12-11: counted once in the unknown-shape ledger
+    int site = -1;               // 2026-12-14 bridge sites: index in State::sites (-1: not a site)
 };
 
 struct Dims {
@@ -255,6 +257,9 @@ struct Sec {
     uint32_t o_fallen = 0;
     uint32_t o_evicted = 0, o_over_budget = 0;  // 2026-12-09 dynobj2
     uint32_t m_reads = 0, m_lost = 0, f_reused = 0, k_guarded = 0;  // 2026-12-10 (user): movers / fixed / knock guard
+    // 2026-12-14: full scans at the native's 256 cap (last where), bridge site scans and what they found
+    uint32_t o_scan_capped = 0, site_scans = 0, site_found = 0;
+    vise::Vec3 capped_at{NAN, NAN, NAN};
     // 2026-12-11 bnd_props_all: candidates scanned, refused by the cover filter, loaded / dropped by the gate, bodies
     // and triangles sent (summed per tick), scan_props time
     uint32_t pa_seen = 0, pa_refused = 0, pa_new = 0, pa_dropped = 0, pa_sent_sum = 0, pa_tris_sum = 0, pa_excluded = 0;
@@ -311,6 +316,9 @@ struct State {
     // 2026-12-09 entity bounds
     std::vector<std::pair<uint64_t, uint64_t>> sent_keys;  // track key per entry of `bodies`
     ULONGLONG next_obj_scan = 0, next_rails = 0;
+    // 2026-12-14 (owner) bridge sites: bridges.tsv + bridge_poses.tsv (bounds cache), on radius = wcache_radius
+    std::vector<bsite::Site> sites;
+    float site_on = 96.0f;
     uint64_t rails_hash = 0;
     bool rails_sent = false;
     size_t rails_count = 0;
@@ -1095,8 +1103,9 @@ float model_longest(uint64_t model) {
 
 // Kept while within this of the skater. 2026-12-10 (user): a mover's origin is its pivot, so a skater at the far end
 // of a 28 m deck is farther than bnd_props_radius from it: movers keep their own length on top (their follow scans
-// refresh them, the full scan may not list them).
+// refresh them, the full scan may not list them). 2026-12-14: a bridge site's entity is kept as far as the site is active.
 float keep_reach(const Track& t) {
+    if (t.site >= 0) return S().site_on + bsite::kOffExtra;
     const float base = ebounds::cfg().props_radius + S().cfg.obj_keep_margin;
     return t.tier == mover::kMover ? base + model_longest(t.model) : base;
 }
@@ -1129,6 +1138,30 @@ Track* obj_new(const ebounds::Obj& o, ULONGLONG now) {
     s.sec.pa_new += o.extra;
     s.by_id[t.id] = key;
     obj_refresh(t, o, now);
+    if (t.tier == mover::kMover) {  // 2026-12-14 bridge sites: the entity of a site (model + origin)
+        const float p[3] = {o.pos.x, o.pos.y, o.pos.z};
+        for (size_t i = 0; i < s.sites.size(); ++i) {
+            bsite::Site& st = s.sites[i];
+            if (st.bound || !bsite::same_site(st, o.model, p)) continue;
+            st.bound = t.id;
+            t.site = static_cast<int>(i);
+            DLOGI("bridge site %zu %s bound to entity #%u at (%.2f, %.2f, %.2f); site %s, %s pose", i, st.name.c_str(),
+                  t.id, o.pos.x, o.pos.y, o.pos.z, st.dyn ? "DYNAMIC" : "static", st.cached ? "cached" : "placement");
+            break;
+        }
+        // 2026-12-14 (review finding 2): a site's model near an active site that did not bind leaves the site's copy
+        // standing while this entity moves (and both static while still): say which site and why
+        for (size_t i = 0; t.site < 0 && i < s.sites.size(); ++i) {
+            const bsite::Site& st = s.sites[i];
+            if (!st.active || st.model != o.model || !bsite::same_site(st, o.model, p, 5.0f)) continue;
+            DLOGW("bridge site %zu %s: entity #%u of its model at (%.2f, %.2f, %.2f), %.2f m from the site origin, did NOT "
+                  "bind (%s): the site's static copy does not follow it", i, st.name.c_str(), t.id, o.pos.x, o.pos.y,
+                  o.pos.z, std::sqrt((p[0] - st.o[0]) * (p[0] - st.o[0]) + (p[1] - st.o[1]) * (p[1] - st.o[1]) +
+                                     (p[2] - st.o[2]) * (p[2] - st.o[2])),
+                  st.bound ? "the site is bound to another entity" : "farther than 1 m from the origin");
+            break;
+        }
+    }
     return &t;
 }
 
@@ -1159,6 +1192,13 @@ void obj_erase(std::map<std::pair<uint64_t, uint64_t>, Track>::iterator it, cons
           t.id, ebounds::name_of(t.model), static_cast<unsigned long long>(t.model), why,
           static_cast<unsigned long long>(now - t.first_listed), t.ticks_present, t.ticks_absent, t.drops, t.returns,
           t.knocked ? ", was knocked" : "");
+    if (t.site >= 0) {  // 2026-12-14 bridge sites: a site left while its entity moved stays dynamic (pose unknown)
+        bsite::Site& st = s.sites[static_cast<size_t>(t.site)];
+        st.bound = 0;
+        if (st.dyn)
+            DLOGI("bridge site %d %s unbound while DYNAMIC: no static copy until its entity is bound again", t.site,
+                  st.name.c_str());
+    }
     s.by_id.erase(t.id);
     s.tracks.erase(it);
 }
@@ -1488,9 +1528,25 @@ void scan_props(const vise::Vec3& me, ULONGLONG now, void* rt) {
     std::vector<ebounds::Obj> objs;
     // shortcut: scan_objects reads at most 256 entities (enumeration order) within bnd_props_radius; a denser spot
     // loses some, upgrade to a second small scan centred ahead if pa_seen sits at the cap
-    if (!ebounds::scan_objects(me, bc.props_radius, bc.props_all ? 256 : std::max(bc.props_max * 4, 64), objs)) {
+    int listed = -1;
+    if (!ebounds::scan_objects(me, bc.props_radius, bc.props_all ? 256 : std::max(bc.props_max * 4, 64), objs, &listed)) {
         ++s.sec.o_scan_fail;  // a failed scan counts no misses
         return;
+    }
+    if (listed >= 256) ++s.sec.o_scan_capped, s.sec.capped_at = me;  // 2026-12-14: most items lost there
+    // 2026-12-14 (owner) bridge sites: a 2 m scan at each active site's origin (never capped) finds its entity, however
+    // far or dense; its movers join the list once (by handle), bind in obj_new and are refreshed like any listed prop
+    for (const bsite::Site& st : s.sites) {
+        if (!st.active) continue;
+        std::vector<ebounds::Obj> at;
+        ++s.sec.site_scans;
+        if (!ebounds::scan_objects({st.o[0], st.o[1], st.o[2]}, bsite::kScanR, 8, at)) continue;
+        for (const ebounds::Obj& o : at) {
+            if (o.model != st.model) continue;
+            bool dup = false;
+            for (const ebounds::Obj& e : objs) dup = dup || (e.h.lo == o.h.lo && e.h.hi == o.h.hi);
+            if (!dup) objs.push_back(o), ++s.sec.site_found;
+        }
     }
     const SvVec3 v = s.sk_vel;
     auto gate = [&](const vise::Vec3& p, float slack) {
@@ -1849,12 +1905,17 @@ bool obj_body(Track& t, SvDynamicBody& b, ULONGLONG now) {
 // The runtime collides with the host's file template only when no memory shape is in use, or the memory shape's box
 // matched the file's (a drawbridge leaf: Matched 0.09 m; a gate arm: Differ 13 m, memory raised while the file is
 // lowered [log build b, skatev-runtime.log 721.42]). Returns why a mover may not go static now (null: it may).
+// 2026-12-14 bridge sites: refusals that mean the site's file-template copy is wrong, and the ones before a pose read
+constexpr const char* kNoDamaged = "fallen / knocked / own damaged shape";
+constexpr const char* kNoMemDiffers = "its memory shape differs from the file template";
+constexpr const char* kNoTemplate = "no raw file template";
+constexpr const char* kNoPose = "no pose";
 const char* static_refusal(const Track& t, void* rt) {
     State& s = S();
     const ebounds::Model* m = ebounds::model(t.model);
-    if (!m || m->tris.empty() || m->rejected) return "no raw file template";
-    if (t.fallen || t.knocked || own_shape(t)) return "fallen / knocked / own damaged shape";
-    if (!t.axes_ok || !t.have_body) return "no pose";
+    if (!m || m->tris.empty() || m->rejected) return kNoTemplate;
+    if (t.fallen || t.knocked || own_shape(t)) return kNoDamaged;
+    if (!t.axes_ok || !t.have_body) return kNoPose;
     if (!s.installed_gen) return "runtime has no sv_installed_host_generation";  // else both channels for good
     if (!s.note_prop || s.props_off) return nullptr;  // live prop shapes off: the runtime uses the file template
     const auto it = s.mem.find(t.model);
@@ -1863,8 +1924,86 @@ const char* static_refusal(const Track& t, void* rt) {
     uint32_t v = 0;
     auto f = [&] { v = s.verdict(rt, static_cast<uint32_t>(t.model)); };
     if (s.verdict && !guarded(f)) s.verdict = nullptr;  // faulted: movers with a memory shape stay dynamic
-    return v == 1 ? nullptr : v == 0 ? "memory vs file not compared yet" : "its memory shape differs from the file template";
+    return v == 1 ? nullptr : v == 0 ? "memory vs file not compared yet" : kNoMemDiffers;
 }
+
+// ---- 2026-12-14 (owner) bridge sites: bridges.tsv (game placements, generated) + bridge_poses.tsv (settled poses) ----
+// shortcut: bridges.tsv comes from the 2026-12-10 bridges scan (extracted/_analysis/engine-decomp/2026-12-14-bridge11/
+// make_bridges_tsv.py), not from setup; have vise-skate-gen entity-bounds write it from placements.sqlite before a release
+void load_sites() {
+    State& s = S();
+    s.sites.clear();
+    std::ifstream f(ebounds::dir() + L"\\bridges.tsv");
+    std::string line;
+    bsite::Site st;
+    while (std::getline(f, line))
+        if (bsite::parse_site(line, st)) s.sites.push_back(st);
+    std::ifstream c(ebounds::dir() + L"\\bridge_poses.tsv");
+    uint32_t cached = 0;
+    while (std::getline(c, line)) {
+        uint64_t model = 0;
+        float o[3];
+        mover::Pose p;
+        if (!bsite::parse_cache(line, model, o, p)) continue;
+        for (bsite::Site& x : s.sites)
+            if (bsite::apply_cache(x, model, o, p)) {
+                ++cached;
+                break;
+            }
+    }
+    DLOGI("bridge sites: %zu from bridges.tsv (%u with a cached pose from bridge_poses.tsv), active within %.0f m "
+          "(wcache_radius), off past %.0f m%s", s.sites.size(), cached, s.site_on, s.site_on + bsite::kOffExtra,
+          s.sites.empty() ? ": none (no bridges.tsv in the bounds cache): bridges are found by the prop scan only" : "");
+}
+
+// Rewritten whole (tmp + rename) when a site settles in a new pose: a few dozen lines, rare.
+void save_site_poses() {
+    const State& s = S();
+    const std::wstring path = ebounds::dir() + L"\\bridge_poses.tsv", tmp = path + L".tmp";
+    std::string body =
+        "# vise-skate bridge sites: settled pose per site (model key, site origin, axes right / forward / up, origin); "
+        "written by the plugin, delete to fall back to the placement poses\n";
+    for (const bsite::Site& st : s.sites)
+        if (st.cached) body += bsite::cache_line(st);
+    bool ok = false;
+    {
+        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+        f.write(body.data(), static_cast<std::streamsize>(body.size()));
+        f.close();
+        ok = !f.fail();
+    }
+    // 2026-12-14 (review finding 4): a short tmp (full disk, I/O error) must not replace a good cache
+    WIN32_FILE_ATTRIBUTE_DATA fa{};
+    ok = ok && GetFileAttributesExW(tmp.c_str(), GetFileExInfoStandard, &fa) && fa.nFileSizeHigh == 0 &&
+         fa.nFileSizeLow == body.size();
+    if (!ok) {
+        DLOGW("bridge sites: writing %ls failed (stream or size, %zu bytes expected): the old bridge_poses.tsv is kept, "
+              "this session's settled poses stay in memory only", tmp.c_str(), body.size());
+        DeleteFileW(tmp.c_str());
+        return;
+    }
+    if (!MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING))
+        DLOGW("bridge sites: cannot replace %ls (error %lu): the old file is kept", path.c_str(), GetLastError());
+}
+
+// Each tick: reach (with hysteresis) and the template load (ebounds' per-tick budget).
+void sites_tick(const vise::Vec3& me) {
+    State& s = S();
+    for (size_t i = 0; i < s.sites.size(); ++i) {
+        bsite::Site& st = s.sites[i];
+        const bool on = bsite::next_active(st.active, std::hypot(st.o[0] - me.x, st.o[1] - me.y), s.site_on);
+        if (on != st.active) {
+            st.active = on;
+            st.gen = 0;  // out of the push while off: its copy is sent again before an entity may leave the send
+            DLOGI("bridge site %zu %s %s at %.0f m (%s pose%s)", i, st.name.c_str(), on ? "ACTIVE" : "off",
+                  std::hypot(st.o[0] - me.x, st.o[1] - me.y), st.cached ? "cached" : "placement",
+                  st.dyn ? ", dynamic" : "");
+        }
+        if (st.active) ebounds::status(st.model);
+    }
+}
+
+bool site_emits(const bsite::Site& st) { return bsite::emits(st, ebounds::model(st.model) != nullptr); }
 
 // Each tick a mover is posed (obj_body ok). Promote: the pose has not moved (mover_read) for dyn_mover_static_ms.
 // Demote at once: mover_read saw motion, or the pose drifted from the promoted one (1 cm / 0.2 deg), or it is no
@@ -1880,11 +2019,43 @@ void promote_check(Track& t, ULONGLONG now, void* rt) {
     const mover::Delta d = mover::delta(st, cur, 0);
     const char* no = static_refusal(t, rt);
     const ULONGLONG since = std::max(t.moved_at, t.first_listed);
+    bsite::Site* site = t.site >= 0 ? &s.sites[static_cast<size_t>(t.site)] : nullptr;
+    if (site) {  // 2026-12-14 (owner) bridge sites: start static at the site's pose, or take its copy out of the world
+        const mover::Delta sd = mover::delta(site->pose, cur, 0);
+        const bsite::File file = !no ? bsite::File::kTrue
+                                 : no == kNoTemplate || no == kNoPose     ? bsite::File::kNoPose
+                                 : no == kNoDamaged || no == kNoMemDiffers ? bsite::File::kRefused
+                                                                            : bsite::File::kPending;
+        switch (bsite::on_bound(*site, t.promoted, file, cur)) {
+            case bsite::Bind::kStartStatic:
+                t.promoted = true;
+                t.promoted_at = now;
+                t.static_gen = site->gen;  // the runtime has the site's copy from that push: the body leaves then
+                for (int i = 0; i < 3; ++i)
+                    for (int k = 0; k < 3; ++k) t.sax[i][k] = site->pose.ax[i][k];
+                t.sorg = {site->pose.o[0], site->pose.o[1], site->pose.o[2]};
+                t.static_no = no;
+                DLOGI("mover #%u %s starts STATIC at bridge site %d's %s pose (%.3f m, %.2f deg off%s): no still wait",
+                      t.id, ebounds::name_of(t.model), t.site, site->cached ? "cached" : "placement", sd.moved_m,
+                      sd.angle_deg, t.hinge >= 0 ? ", hinge bone" : "");
+                return;
+            case bsite::Bind::kGoDynamic:
+                site->dyn = true;
+                DLOGI("bridge site %d %s DYNAMIC: %s (%.3f m, %.2f deg from its %s pose%s): its static copy leaves the "
+                      "host world, entity #%u is a dynamic body until it stands still", t.site, site->name.c_str(),
+                      no ? no : "its entity stands elsewhere", sd.moved_m, sd.angle_deg,
+                      site->cached ? "cached" : "placement", t.hinge >= 0 ? ", hinge bone" : "", t.id);
+                break;
+            case bsite::Bind::kKeep:
+                break;
+        }
+    }
     switch (mover::static_step(t.promoted, t.moving, t.promoted && mover::moved(d), !no, now - since, s.cfg.mover_static_ms)) {
         case mover::StaticStep::kDemote:
             t.promoted = false;
             t.moved_at = now;
             t.why_absent = "";  // back in the send this tick (the next handover logs again)
+            if (site) site->dyn = true;  // 2026-12-14: the site's copy leaves with it
             DLOGI("mover #%u %s back to DYNAMIC after %llu ms static: %s (moved %.3f m, turned %.2f deg%s)", t.id,
                   ebounds::name_of(t.model), static_cast<unsigned long long>(now - t.promoted_at),
                   no ? no : "its pose changed", d.moved_m, d.angle_deg, t.hinge >= 0 ? ", hinge bone" : "");
@@ -1896,10 +2067,15 @@ void promote_check(Track& t, ULONGLONG now, void* rt) {
             for (int i = 0; i < 3; ++i)
                 for (int k = 0; k < 3; ++k) t.sax[i][k] = t.ax[i][k];
             t.sorg = t.origin;
+            if (site) {  // 2026-12-14: the settled pose is the site's (and the cache's) from now on
+                bsite::settle(*site, cur);
+                save_site_poses();
+            }
             DLOGI("mover #%u %s STATIC: still %llu ms at (%.2f, %.2f, %.2f)%s: %u file triangles go into the host "
-                  "world, the dynamic body leaves the send once the runtime installed them", t.id, ebounds::name_of(t.model),
+                  "world, the dynamic body leaves the send once the runtime installed them%s", t.id, ebounds::name_of(t.model),
                   static_cast<unsigned long long>(now - since), t.origin.x, t.origin.y, t.origin.z,
-                  t.hinge >= 0 ? " (hinge pose)" : "", ebounds::model(t.model)->n_tris);
+                  t.hinge >= 0 ? " (hinge pose)" : "", ebounds::model(t.model)->n_tris,
+                  site ? " (bridge site pose cached)" : "");
             break;
         case mover::StaticStep::kStay:
             if (!t.promoted && no && no != t.static_no && s.cfg.mover_static_ms)
@@ -1911,27 +2087,40 @@ void promote_check(Track& t, ULONGLONG now, void* rt) {
 }  // namespace
 
 // push_host_world: the promoted movers' file triangles at their promoted pose (push kind `kind`).
+// 2026-12-14 (owner): + the active bridge sites at their static pose, whether or not GTA has the entity (a bound,
+// promoted entity is emitted through its site, not twice).
 uint32_t append_static(std::vector<SvHostTri>& all, std::vector<uint8_t>& kinds, uint8_t kind) {
     const size_t before = all.size();
+    auto put = [&](const ebounds::Model& m, const float ax[3][3], const float o[3]) {
+        auto c = [&](int k, const float* p) { return o[k] + ax[0][k] * p[0] + ax[1][k] * p[1] + ax[2][k] * p[2]; };
+        auto w = [&](const float* p) { return SvVec3{c(0, p), c(1, p), c(2, p)}; };
+        for (size_t i = 0; i + 9 <= m.tris.size(); i += 9)
+            all.push_back({w(&m.tris[i]), w(&m.tris[i + 3]), w(&m.tris[i + 6]), m.material});
+    };
+    for (const bsite::Site& st : S().sites)
+        if (site_emits(st)) put(*ebounds::model(st.model), st.pose.ax, st.pose.o);
     for (const auto& kv : S().tracks) {
         const Track& t = kv.second;
-        const ebounds::Model* m = t.promoted ? ebounds::model(t.model) : nullptr;
+        const ebounds::Model* m = t.promoted && t.site < 0 ? ebounds::model(t.model) : nullptr;
         if (!m) continue;
-        auto c = [&](int k, float o, const float* p) { return o + t.sax[0][k] * p[0] + t.sax[1][k] * p[1] + t.sax[2][k] * p[2]; };
-        auto w = [&](const float* p) { return SvVec3{c(0, t.sorg.x, p), c(1, t.sorg.y, p), c(2, t.sorg.z, p)}; };
-        for (size_t i = 0; i + 9 <= m->tris.size(); i += 9)
-            all.push_back({w(&m->tris[i]), w(&m->tris[i + 3]), w(&m->tris[i + 6]), m->material});
+        const float o[3] = {t.sorg.x, t.sorg.y, t.sorg.z};
+        put(*m, t.sax, o);
     }
     kinds.resize(all.size(), kind);
     return static_cast<uint32_t>(all.size() - before);
 }
 
-// The promoted set (0: none): changes when a mover is promoted, demoted, drops out of range or is forgotten.
+// The static set (0: none): changes when a mover is promoted, demoted, drops out of range or is forgotten, and when a
+// bridge site comes into / leaves reach, gets its template, turns dynamic or settles in a new pose.
 uint64_t static_sig() {
     uint64_t h = 0;
-    for (const auto& kv : S().tracks)
-        if (kv.second.promoted)
-            h = ((h ? h : 0xCBF29CE484222325ull) ^ (static_cast<uint64_t>(kv.second.id) << 32 ^ kv.second.promoted_at)) * 0x100000001B3ull;
+    auto mix = [&](uint64_t v) { h = ((h ? h : 0xCBF29CE484222325ull) ^ v) * 0x100000001B3ull; };
+    const State& s = S();
+    for (size_t i = 0; i < s.sites.size(); ++i)
+        if (site_emits(s.sites[i])) mix((1ull << 63) | (static_cast<uint64_t>(i) << 32) | s.sites[i].ver);
+    for (const auto& kv : s.tracks)
+        if (kv.second.promoted && kv.second.site < 0)
+            mix(static_cast<uint64_t>(kv.second.id) << 32 ^ kv.second.promoted_at);
     return h;
 }
 
@@ -1939,6 +2128,8 @@ void static_sent(uint64_t sig, uint32_t gen) {
     State& s = S();
     if (sig != static_sig()) return;  // the set changed while the push was out: the next "movers" push carries it
     s.sent_sig = sig;
+    for (bsite::Site& st : s.sites)
+        if (site_emits(st) && !st.gen) st.gen = gen;
     for (auto& kv : s.tracks)
         if (kv.second.promoted && !kv.second.static_gen) kv.second.static_gen = gen;
 }
@@ -2108,9 +2299,12 @@ void init(const vise_host_api_v1* host, const std::wstring& ini) {
     c.mover_ms = std::clamp(static_cast<int>(ini_num(ini, "dyn_mover_ms", 100)), 16, 5000);
     c.mover_idle_ms = std::clamp(static_cast<int>(ini_num(ini, "dyn_mover_idle_ms", 3000)), 0, 60000);
     c.mover_max_per_tick = std::clamp(static_cast<int>(ini_num(ini, "dyn_mover_max_per_tick", 8)), 0, 64);
-    c.tri_budget_movers = std::clamp(static_cast<int>(ini_num(ini, "bnd_tri_budget_movers", 24000)), 0, 100000);
+    c.tri_budget_movers = std::clamp(static_cast<int>(ini_num(ini, "bnd_tri_budget_movers", 64000)), 0, 100000);
     c.knock_max_m = std::clamp(static_cast<float>(ini_num(ini, "react_knock_max_m", 4)), 0.1f, 1000.0f);
     c.mover_static_ms = std::clamp(static_cast<int>(ini_num(ini, "dyn_mover_static_ms", 3000)), 0, 60000);
+    // 2026-12-14 (owner) bridge sites: the same reach as the world-cache tiles (wcache_radius, world_cache.cpp clamp)
+    s.site_on = static_cast<float>(std::clamp(ini_num(ini, "wcache_radius", 96.0), 16.0, 512.0));
+    load_sites();
     DLOGI("config movers: a mover whose pose has not changed for %d ms goes into the static world (its file template at "
           "that pose) and out of the dynamic send; the first pose change brings it back at once%s",
           c.mover_static_ms, c.mover_static_ms ? "" : " (dyn_mover_static_ms=0: OFF, movers stay dynamic)");
@@ -2239,6 +2433,7 @@ bool tick(const vise::NativeHandle& player, bool skating, HMODULE rt_mod, void* 
             s.tracks.clear();
             s.by_id.clear();
             s.sent_keys.clear();  // 2026-12-09 entity bounds
+            for (bsite::Site& st : s.sites) st.active = false, st.bound = 0, st.gen = 0;  // 2026-12-14 bridge sites
         }
         update_entity_rails(now, false);  // 2026-12-09 entity bounds: withdraw entity rails
         if (s.sent_nonzero && rt) {  // withdraw the bodies
@@ -2279,6 +2474,7 @@ bool tick(const vise::NativeHandle& player, bool skating, HMODULE rt_mod, void* 
         }
     }
     ebounds::begin_tick();  // 2026-12-09 entity bounds
+    if (finite3(me)) sites_tick(me);  // 2026-12-14 (owner) bridge sites: reach + templates (no natives)
     {
         LARGE_INTEGER q0, q1;
         QueryPerformanceCounter(&q0);
@@ -2570,6 +2766,13 @@ bool tick(const vise::NativeHandle& player, bool skating, HMODULE rt_mod, void* 
             DLOGI("1 s movers: %u re-finds (%u lost) | fixed props: %u sends from the read-once pose | knocks refused "
                   "(mover / fixed / over react_knock_max_m): %u",
                   c.m_reads, c.m_lost, c.f_reused, c.k_guarded);
+            uint32_t on = 0, emit = 0, dyn = 0, bound = 0;  // 2026-12-14 (owner) bridge sites
+            for (const bsite::Site& st : s.sites)
+                if (st.active) ++on, emit += site_emits(st), dyn += st.dyn, bound += st.bound != 0;
+            DLOGI("1 s bridges: %u sites active (%u static in the host world, %u dynamic, %u bound to an entity) | %u site "
+                  "scans found %u entities the full scan missed | %u full scans at the 256 cap (most items lost; last at "
+                  "%.1f, %.1f)",
+                  on, emit, dyn, bound, c.site_scans, c.site_found, c.o_scan_capped, c.capped_at.x, c.capped_at.y);
         }
         if (s.cfg.ped_parts)  // 2026-12-09 dynbounds
             DLOGI("1 s peds: %s; avg %.1f peds as body parts, %.1f as columns, %.1f as boxes, %.1f parts; "

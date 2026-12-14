@@ -472,6 +472,8 @@ Status status(uint64_t key) {
     return s.models[key].copied ? kReady : kNone;
 }
 
+const std::wstring& dir() { return S().dir; }
+
 const Model* model(uint64_t key) {
     State& s = S();
     auto it = s.models.find(key);
@@ -521,22 +523,32 @@ bool note_dims(uint64_t key, const float lo[3], const float hi[3]) {
     return !m->rejected;
 }
 
-bool scan_objects(const vise::Vec3& at, float radius, int max, std::vector<Obj>& out) {
+bool scan_objects(const vise::Vec3& at, float radius, int max, std::vector<Obj>& out, int* count_out) {
     State& s = S();
     ++s.scans;
+    if (count_out) *count_out = -1;
     vise::NativeCall c;
     c.push_i32(1);
     if (!nat(nh::CREATE_ITEMSET, c, "CREATE_ITEMSET")) return ++s.scan_failed, false;
     const uint64_t set = c.return_u64(0);
     vise::NativeCall v;
     v.push_u64(set);
-    if (!nat(nh::IS_ITEMSET_VALID, v, "IS_ITEMSET_VALID") || !v.return_bool(0)) return ++s.scan_failed, false;
+    if (!nat(nh::IS_ITEMSET_VALID, v, "IS_ITEMSET_VALID")) {
+        // 2026-12-14 (review): the set was created but its check did not run: free it (an answered "not valid" set
+        // holds nothing, so it is left alone)
+        vise::NativeCall d;
+        d.push_u64(set);
+        nat(nh::DESTROY_ITEMSET, d, "DESTROY_ITEMSET");
+        return ++s.scan_failed, false;
+    }
+    if (!v.return_bool(0)) return ++s.scan_failed, false;
     vise::NativeCall q;
     q.push_vec3(at);
     q.push_f32(radius);
     q.push_u64(set);
     q.push_i32(3);
     const int count = nat(nh::GET_ENTITIES_NEAR_POINT, q, "_GET_ENTITIES_NEAR_POINT") ? q.return_i32(0) : -1;
+    if (count_out) *count_out = count;
     bool ok = count >= 0;
     for (int i = 0; i < std::min(count, 256) && static_cast<int>(out.size()) < max; ++i) {
         vise::NativeCall it;
