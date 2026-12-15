@@ -48,9 +48,9 @@ int main(){
  clear();
  for(int i=1;i<=216000;++i){
     o.tick=i;live(o,0,1.f/60);
-    assert(clock_s<33 && draw_time<=clock_s);
+    assert(clock_s<65 && draw_time<=clock_s);
  }
- assert(count>890);
+ assert(count>1790);
  puts("Layout mismatch and one-hour ring wrap passed");
 
 }

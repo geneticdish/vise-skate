@@ -6,7 +6,7 @@
 namespace replay_audio {
 // The device feeder is the only reader and writer of the PCM. The script
 // thread only exchanges sample numbers and transport commands.
-constexpr uint64_t hz=48000, frames=hz*18;
+constexpr uint64_t hz=48000, frames=hz*33;
 constexpr unsigned live=0,hold=1,normal=2,half=3,quarter=4;
 inline std::atomic<uint64_t> head{0},command{live};
 inline void stop(){command.store(live);}

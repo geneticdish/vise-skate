@@ -68,8 +68,10 @@ struct Frame {
     std::vector<float> bones;
     std::vector<uint32_t> slots;
 };
-constexpr int capacity=900;
-constexpr float kept_seconds=15.f;
+constexpr int capacity=1800;
+constexpr float kept_seconds=30.f;
+static_assert(capacity>=int(kept_seconds*60),"a frame for every Skate tick kept");
+static_assert(replay_audio::frames>=replay_audio::hz*uint64_t(kept_seconds+3),"Skate audio for every second kept");
 inline Frame buffer[capacity];
 inline int next=0,count=0,index=0;
 inline float clock_s=0,cursor=0,rate=1;
@@ -94,9 +96,9 @@ inline int last(){return (next+capacity-1)%capacity;}
 inline void record(const SvOutput& o,float heading,float dt){
     // Keep float timestamps local even on hour-long sessions. No keys
     // exist while recording, and only active ring entries are observable.
-    if(clock_s>=32.f && !playing){
-        for(int i=0;i<count;++i)buffer[(first()+i)%capacity].time-=16.f;
-        clock_s-=16.f;draw_time-=16.f;
+    if(clock_s>=64.f && !playing){
+        for(int i=0;i<count;++i)buffer[(first()+i)%capacity].time-=32.f;
+        clock_s-=32.f;draw_time-=32.f;
     }
     clock_s+=std::clamp(dt,0.f,.25f);
     capturing=!count || clock_s-buffer[last()].time>=.015f;

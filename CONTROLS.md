@@ -203,7 +203,7 @@ once and remembered.
 
 ### review a ride
 
-Press **View** (PlayStation **Create / Share**) or **F6** while riding to review up to 15 seconds.
+Press **View** (PlayStation **Create / Share**) or **F6** while riding to review up to 30 seconds.
 Use **LT / RT** to scrub backward or forward, release to pause, and tap **LB / RB** to step frames.
 Playback supports 1×, 0.5× and 0.25× with matching Skate audio. The world stops while the replay plays: people,
 props and the clock stand still, and the cars that were around you replay how they drove. Your clothes and hair move
