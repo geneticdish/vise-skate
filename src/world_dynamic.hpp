@@ -105,6 +105,9 @@ bool nearest_vehicle(const SvVec3& p, float& dist, float& speed, uint32_t& id);
 
 // 2026-12-09 keep cars / peds: true for an entity this tracker made a mission entity (reactions still push it)
 bool keep_claimed(const vise::NativeHandle& h);
+// The game's nearby vehicles or peds around `player` (GET_PED_NEARBY_VEHICLES / _PEDS, 32 each, about 50-66 m), read
+// now as the body scan reads them. False when the native failed or its array was unreadable.
+bool nearby(const vise::NativeHandle& player, bool peds, std::vector<vise::NativeHandle>& out);
 
 // 2026-12-09 nativebump2: tracked peds whose origin is within `radius` m of `at` horizontally and 1.5 m vertically
 // (positions / velocities of this tick's update; no natives). For the bump tier's proximity check (reactions.cpp).

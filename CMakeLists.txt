@@ -84,6 +84,7 @@ add_library(vise_skate_asi SHARED
     src/skate_data.cpp      # 2026-12-09 runtime-data: thumbnails / ramp models / park rails read from data_dir at startup
     src/test_bridge.cpp     # 2026-12-10 test bridge: local pipe for test tools (ini test_bridge=1, default off)
     src/stats.cpp           # 2026-12-11 live stats: one JSON record a second for tools/debug-view (writer thread)
+    src/world_freeze.cpp    # the world stops while a replay plays
 )
 
 if(TARGET vise::sdk)
@@ -114,7 +115,8 @@ if(VISE_SKATE_TESTS)
     enable_testing()
     # These standalone checks use assert, including in Release builds.
     foreach(check IN ITEMS replay_controller_test park_editor_test flight_test replay_mouse_test
-                           replay_pacing_test park_scale_test replay_quarter_test replay_sound_test)
+                           replay_pacing_test park_scale_test replay_quarter_test replay_sound_test
+                           world_freeze_test)
         add_executable(${check} tests/${check}.cpp)
         target_compile_features(${check} PRIVATE cxx_std_20)
         target_include_directories(${check} PRIVATE src "${SK8V_INCLUDE_DIR}")

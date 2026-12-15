@@ -2344,6 +2344,19 @@ bool keep_claimed(const vise::NativeHandle& h) {
     return it != S().tracks.end() && it->second.keep == 1;
 }
 
+bool nearby(const vise::NativeHandle& player, bool peds, std::vector<vise::NativeHandle>& out) {
+    out.clear();
+    alignas(16) uint64_t buf[8] = {};
+    vise::NativeCall c;
+    c.push_handle(player);
+    c.push_u64(reinterpret_cast<uint64_t>(buf));
+    if (peds) c.push_i32(-1);
+    if (!nat(peds ? nh::GET_PED_NEARBY_PEDS : nh::GET_PED_NEARBY_VEHICLES, c,
+             peds ? "GET_PED_NEARBY_PEDS" : "GET_PED_NEARBY_VEHICLES"))
+        return false;
+    return read_array(buf, out, 128);
+}
+
 // 2026-12-09 nativebump2
 void near_peds(const vise::Vec3& at, float radius, std::vector<NearPed>& out) {
     out.clear();

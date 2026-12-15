@@ -111,6 +111,7 @@
 #include "test_bridge.hpp"    // 2026-12-10 test bridge: local pipe for test tools (ini test_bridge=1, default off)
 #include "test_bridge_core.hpp"
 #include "stats.hpp"          // 2026-12-11 live stats: one record a second for tools/debug-view
+#include "world_freeze.hpp"   // the world stops while a replay plays
 
 #include <algorithm>
 #include <atomic>
@@ -2076,7 +2077,8 @@ float step_dt() {
     const float frame = nat(nh::GET_FRAME_TIME, c, "GET_FRAME_TIME") ? c.return_f32(0) : 0.0f;
     g->last_frame_dt = frame;
     g->last_wall_dt = wall;
-    float dt = g->cfg.dt_wall ? wall : frame;
+    // the frame time runs at the frozen world's time scale (1 %): a replay plays on wall time whatever dt_source says
+    float dt = g->cfg.dt_wall || wfreeze::engaged() ? wall : frame;
     if (!std::isfinite(dt) || dt < 0.0f || dt > 0.25f) dt = std::isfinite(frame) && frame > 0 && frame < 0.25f ? frame : 0.0f;
     return dt;
 }
@@ -2112,12 +2114,37 @@ void recover_runtime(const char* why) {
 
 bool g_goto_teleported = false;  // 2026-12-09: set when the marker return lands (ends the synthetic go-to hold)
 
+// The world stops from a replay's first frame (replay_world_start, while the ped still stands at the live skater) to
+// whatever ends it: replay_world_tick sees the replay over on the next tick, stop_skating ends it at once. It stays
+// stopped while GTA's pause menu or photo mode has the replay (handed_off): the replay goes on from the same moment.
+// A replay started while skitching leaves the world running (the car the skater holds keeps its own motion).
+bool g_replay_world_started = false;
+bool skitching() { return g->life_have && g->life.skate_state == 104; }  // PhysicalStateId Skitching
+void replay_world_start(const vise::NativeHandle& ped) {
+    if (g_replay_world_started) return;
+    g_replay_world_started = true;
+    if (skitching()) {
+        LOGI("replay: started while skitching: the world keeps running");
+        return;
+    }
+    wfreeze::engage(ped, "replay");
+}
+void replay_world_end(const char* why) {
+    g_replay_world_started = false;
+    wfreeze::release(why);
+}
+void replay_world_tick() {
+    if (rideclip::playing && g->skate == SkateState::active) wfreeze::tick();
+    else replay_world_end("replay over");
+}
+
 // put_away (2026-12-09 lifecycle): the user's stop (LB + d-pad right / menu). In a lifecycle session the board is
 // put away (hidden, kept) instead of dropped on the ground; every other stop (bail, fall guard, error) leaves it to
 // board_on_stop as before.
 void stop_skating(const char* why, bool put_away = false) {
     rideclip::flight={};
     rideclip::clear();
+    replay_world_end("skating stopped");
     photo_guard::live={};
     if (g->skate == SkateState::off) {
         LOGI("stop (%s): not skating", why);
@@ -3234,6 +3261,7 @@ void skate_tick(const SvPad& pad, float dt) {
         return;
     }
     if(g->skate==SkateState::active && rideclip::update(dt)){
+        replay_world_start(ped);
         pacing(g->last_wall_dt,rideclip::paused?3:rideclip::rate==.25f?2:1);
         rideclip::sample(rideclip::index,rideclip::cursor);
         const auto& frame=rideclip::display;
@@ -5076,8 +5104,10 @@ void tick_body() {
     const int64_t tm0 = perf::now();
     try_attach_menu();
     native_ride::sync(p);
+    wfreeze::recover();  // a replay freeze a fault or an unload left behind; a scale a release could not put back
     const float dt = step_dt();
-    perf::tick_begin(p.last_frame_dt, p.last_wall_dt);
+    // frozen: the game's frame time runs at 1 %, so the frame figures take the wall time
+    perf::tick_begin(wfreeze::engaged() ? p.last_wall_dt : p.last_frame_dt, p.last_wall_dt);
     perf::add(perf::kMenu, tm0);
     // 2026-12-09 forge: while the park editor runs (or its buttons are still down after it closed) it gets the raw
     // pad; every other reader (chords, menus, Skate, probes) sees a neutral pad
@@ -5504,6 +5534,7 @@ void tick_body() {
         perf::Scope sc(perf::kStep);
         skate_tick(run_pad, dt);
     }
+    replay_world_tick();
     fall_guard_restart_tick();  // 0.6.0
     bail::tick();               // 2026-12-09 bail handoff: ragdoll -> settle -> remount
     life_tick();                // 2026-12-09 lifecycle: state readback, logged on change
@@ -5655,7 +5686,9 @@ void tick_body() {
             stop_skating("dynamic bodies call faulted");
         }
         if (dynamic::static_push_due(GetTickCount64())) push_host_world("movers");  // 2026-12-11 bridge-static (urgent: kFloor)
-        react::tick(GetTickCount64());  // 2026-12-09 reactions: ragdoll waits, car flushes, readbacks
+        // reactions: ragdoll waits, car flushes, readbacks. Not while the world is frozen: a held entity takes no push,
+        // so waiting pushes go on after the replay
+        if (!wfreeze::engaged()) react::tick(GetTickCount64());
     }
     {
         perf::Scope sc(perf::kBoard);
@@ -5812,6 +5845,10 @@ void VISE_CALL on_tick(void*, double) {
     } catch (...) {
         g->cfg.enabled = false;
         logf(VISE_LOG_ERROR, "C++ exception in tick: plugin switched off");
+        try {
+            replay_world_end("plugin switched off");  // never leave the world frozen
+        } catch (...) {
+        }
     }
 }
 
@@ -5927,6 +5964,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
         dynamic::init(host, p->ini_path);  // 0.4.0, logs its config
         aimmark::init(host, p->ini_path);  // 2026-12-09 dynobj: aim cursor + mark as solid
         react::init(host, p->ini_path);    // 2026-12-09 reactions, logs its config
+        wfreeze::init(host, skate_dir());  // replay world freeze, its recovery file (no natives here)
         bail::init(p->ini_path);           // 2026-12-09 bail handoff, logs its config
         marker::init(host, p->ini_path);      // 0.5.0
         skate_ui::init(host, p->ini_path);    // 0.5.0
@@ -6003,6 +6041,7 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host) {
     bonewatch::shutdown();   // 2026-12-09 bone watch: worker joined (registers cleared), handler removed
         pose::shutdown();        // restore the pose writer's entry bytes
         if (p->hold.held) LOGW("unload with the player held: natives can't run here, the hold stays until a reload");
+        wfreeze::on_unload();  // logs a replay freeze left engaged (no natives at unload)
         audio_out::shutdown();  // join the feeder (it pulls from the runtime handle) before sv_destroy
         Runtime& r = p->run;
         if (r.rt && !r.faulted && r.destroy) {
