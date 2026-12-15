@@ -18,6 +18,8 @@
 // (SET_ENTITY_VELOCITY); the time scale and the clock go back.
 // Time scale and clock go through VISE's SDK (vise::game::World: set_time_scale clamps to its kMinSafeTimeScale,
 // set_clock_time).
+// Clothes and hair: the cloth job's dt is the scaled game timer, so the freeze hands its time scale to the cloth job
+// detour (skel::sim_time_scale; 1.0 again at every release) and the player's clothes step at the ride's dt.
 //
 // Tick thread only (natives). Unload cannot run natives: while engaged, a recovery file in the plugin's folder
 // (skate\replay-freeze-<pid>-<process creation time>.txt, one per game process: the scale to put back, the held

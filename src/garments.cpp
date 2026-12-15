@@ -4,6 +4,7 @@
 
 #include "pose.hpp"
 #include "skeleton.hpp"
+#include "world_freeze_core.hpp"  // wfreeze::kFrozenScale (the replay freeze's time scale), for the cloth dt log
 
 #ifndef WIN32_LEAN_AND_MEAN
 #  define WIN32_LEAN_AND_MEAN
@@ -32,6 +33,7 @@ struct State {
     bool sim_hook = true, sim_tried = false;
     std::atomic<int> sim_feed{1};
     uint64_t next_sim_log = 0, r_sim_player = 0, r_sim_injected = 0, r_sim_same = 0;
+    bool dt_told = false, refused_told = false;  // replay cloth dt: each logged once
     // runtime
     bool riding = false;
     uintptr_t skel = 0;
@@ -158,8 +160,9 @@ void tick(bool skating) {
              "cloth job: hook %s%s, feed %s; jobs %llu (all peds), player's %llu (director %p), "
              "frame = writer src %llu; layout A %p: injected %llu (into the writer src %llu), table refused %llu (table %llu "
              "B, frame %llu B); layout B jobs left to GTA %llu; skipped: layout unknown %llu, lag %llu; clipped %llu; "
-             "stale %llu, busy %llu; after the player's writer by %.0f..%.0f us; faults %llu (jobs skipped %llu), bad "
-             "fields %llu%s%s%s%s%s",
+             "stale %llu, busy %llu; after the player's writer by %.0f..%.0f us; dt job %.5f..%.5f -> fed %.5f..%.5f "
+             "(%llu jobs, refused %llu), time scale %.3f; faults %llu (jobs skipped %llu), bad fields "
+             "%llu%s%s%s%s%s",
              ss.installed ? "on" : "off", ss.off ? " (switched off after a fault)" : "", s.sim_feed.load() ? "ON" : "off",
              static_cast<unsigned long long>(ss.calls), static_cast<unsigned long long>(ss.player),
              reinterpret_cast<void*>(ss.player_dir), static_cast<unsigned long long>(ss.same_src),
@@ -169,7 +172,10 @@ void tick(bool skating) {
              static_cast<unsigned long long>(ss.b_jobs), static_cast<unsigned long long>(ss.sk_layout),
              static_cast<unsigned long long>(ss.sk_lag), static_cast<unsigned long long>(ss.clipped),
              static_cast<unsigned long long>(ss.stale), static_cast<unsigned long long>(ss.busy), ss.dt_min_us,
-             ss.dt_max_us, static_cast<unsigned long long>(ss.faults), static_cast<unsigned long long>(ss.skipped),
+             ss.dt_max_us, static_cast<double>(ss.job_dt_min), static_cast<double>(ss.job_dt_max),
+             static_cast<double>(ss.fed_dt_min), static_cast<double>(ss.fed_dt_max), static_cast<unsigned long long>(ss.fed),
+             static_cast<unsigned long long>(ss.refused), static_cast<double>(ss.time_scale),
+             static_cast<unsigned long long>(ss.faults), static_cast<unsigned long long>(ss.skipped),
              static_cast<unsigned long long>(ss.bad), ss.bad_field ? " (first: " : "", ss.bad_field ? ss.bad_field : "",
              ss.bad_field ? [&] {
                  static thread_local char v[40];
@@ -177,6 +183,21 @@ void tick(bool skating) {
                  return static_cast<const char*>(v);
              }() : "",
              ss.fault ? "; last fault: " : "", ss.fault ? ss.fault : "");
+        if (!s.dt_told && ss.live_dt > 0.0f && ss.frozen_dt > 0.0f) {
+            s.dt_told = true;
+            logf(VISE_LOG_INFO, "cloth job dt: live %.5f s, during the replay freeze %.6f s: ratio %.4f (the freeze's "
+                 "time scale %.3f; about equal = the job steps the scaled game timer)", static_cast<double>(ss.live_dt),
+                 static_cast<double>(ss.frozen_dt), static_cast<double>(ss.frozen_dt / ss.live_dt),
+                 static_cast<double>(wfreeze::kFrozenScale));
+        }
+        if (!s.refused_told && ss.refused_scale > 0.0f) {
+            s.refused_told = true;
+            logf(VISE_LOG_INFO, "cloth job dt: a job dt of %.5f s at the freeze's time scale %.3f would be %.3f s, past "
+                 "the game's 1/15 s step: the frame was timed before the freeze engaged (expected once per replay start) "
+                 "or another time-scale channel raised the scale; the job kept its own dt (counted as refused)",
+                 static_cast<double>(ss.refused_job), static_cast<double>(ss.refused_scale),
+                 static_cast<double>(ss.refused_job / ss.refused_scale));
+        }
     }
 }
 

@@ -245,6 +245,42 @@ inline FileAction file_action(const Proc& file, const Proc& self, uint64_t runni
     return FileAction::remove;
 }
 
+// Replay cloth dt: GTA's CPU cloth / hair job takes its dt from the frame timer, min(real frame, 1/15 s) * the applied
+// time scale. The time scale the freeze holds the world at, for the cloth job detour (skel::sim_time_scale), from the
+// read-back of the script time scale right after SET_TIME_SCALE: our own value, or no read (the native set it: nothing
+// says otherwise), gives kFrozenScale; any other value means SET_TIME_SCALE was refused (the game's time-scale lock;
+// the frame timer then runs real time), so 1.0: the step is not slowed and needs no correction.
+inline float cloth_scale(float read_back) {
+    if (std::isfinite(read_back) && std::fabs(read_back - kFrozenScale) > 1e-4f) return 1.0f;
+    return kFrozenScale;
+}
+
+// The game's longest frame step: the frame timer clips the real frame at 1/15 s (constant 0x146159EC0) before it
+// applies the time scale.
+inline constexpr float kGameMaxStep = 1.0f / 15.0f;
+// The rounding of the timer's multiply and of the divide in cloth_dt (a few 1e-7, relative): not a tuning margin.
+inline constexpr float kStepRounding = 1e-5f;
+
+// What the cloth job steps with: `game` = its own dt (no freeze, or an unusable value), `fed` = the corrected dt,
+// `refused` = its own dt, because job_dt / scale exceeds the game's clip: the frame was not timed at `scale` (the
+// freeze engaged after this frame's timer ran, or another time-scale channel raised the applied scale).
+enum class ClothVerdict : uint8_t { game, fed, refused };
+struct ClothDt {
+    float dt = 0.0f;
+    ClothVerdict v = ClothVerdict::game;
+};
+
+// The dt for the player's cloth job while the freeze holds the world at `scale`: job_dt / scale, which is the dt the
+// same frame gets in a ride, min(real, 1/15) (the game's clip kept, nothing added). The solver divides the ped's
+// per-frame motion by this dt; with the scaled job dt it would see 1 / scale times the ride's velocities.
+inline ClothDt cloth_dt(float job_dt, float scale) {
+    if (!std::isfinite(job_dt) || job_dt <= 0.0f || !std::isfinite(scale) || scale <= 0.0f || scale >= 1.0f)
+        return {job_dt, ClothVerdict::game};
+    const float fed = job_dt / scale;
+    if (!(fed <= kGameMaxStep * (1.0f + kStepRounding))) return {job_dt, ClothVerdict::refused};
+    return {fed, ClothVerdict::fed};
+}
+
 // recover(): tries while the game's natives answer nothing (a loading state), at most this many ticks.
 inline constexpr int kRecoverTries = 600;
 

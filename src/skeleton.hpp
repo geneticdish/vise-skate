@@ -300,8 +300,21 @@ struct SimStats {
     uintptr_t bad_value = 0;
     double dt_min_us = -1, dt_max_us = -1;  // cloth job time minus the player's last writer call (-1 = none)
     const char* fault = nullptr;
+    // replay cloth dt: the player's job dt as the game set it (rec+0x48) this interval (-1 = none), the
+    // latest one seen live and frozen (0 = none yet), the freeze's time scale; the jobs fed the unscaled dt and its
+    // range; refused = job dt / scale past the game's 1/15 clip (the frame was timed before the freeze), the first one
+    // (sticky, 0 = none)
+    float time_scale = 1.0f, job_dt_min = -1.0f, job_dt_max = -1.0f, live_dt = 0.0f, frozen_dt = 0.0f;
+    float fed_dt_min = -1.0f, fed_dt_max = -1.0f, refused_job = 0.0f, refused_scale = 0.0f;
+    uint64_t fed = 0, refused = 0;
 };
 void sim_stats(SimStats& o);  // counters reset
+// Replay cloth dt: the time scale the replay freeze (world_freeze.cpp) holds the world at, 1.0 = no freeze.
+// Set by the freeze on engage and on every release; read by the cloth job detour (any thread, no natives).
+void sim_time_scale(float s) noexcept;
+// The cloth job detour is installed, switched on (garm_sim_hook, riding) and not switched off after faults: only then
+// does the replay's cloth dt correction run.
+bool sim_running() noexcept;
 // 2026-12-09 lean: our cost in the two hooks since the last call (player calls only): pose writer detour (pre + post)
 // and the cloth job detour (match + feed, every job)
 struct LeanPerf {

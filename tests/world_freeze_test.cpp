@@ -2,6 +2,7 @@
 // release gives back, the time scale and clock bookkeeping, the recovery file).
 #include "../src/world_freeze_core.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 
@@ -244,7 +245,133 @@ static void recovers_its_own_file_leaves_a_live_instances_and_deletes_a_dead_one
     CHECK(file_action({100, 4000}, self, 5000) == FileAction::remove);  // our pid, an earlier process
 }
 
+static bool near(float a, float b) { return std::fabs(a - b) <= 1e-5f * std::fabs(b); }
+
+static void the_cloth_job_scale_is_the_freezes_unless_set_time_scale_was_refused() {
+    // Arrange: none (pure function)
+    // Act + Assert
+    CHECK(cloth_scale(kFrozenScale) == kFrozenScale);  // our value read back: the world runs at it
+    CHECK(cloth_scale(NAN) == kFrozenScale);           // no read: the native set it, nothing says otherwise
+    CHECK(cloth_scale(1.0f) == 1.0f);                  // the time-scale lock refused it: real time, no correction
+    CHECK(cloth_scale(0.5f) == 1.0f);
+}
+
+static void the_frozen_cloth_job_gets_the_rides_dt() {
+    // Arrange: a 50 ms frame stepped at the freeze's scale
+    const float job = 0.05f * kFrozenScale;
+
+    // Act
+    const ClothDt r = cloth_dt(job, kFrozenScale);
+
+    // Assert
+    CHECK(r.v == ClothVerdict::fed);
+    CHECK(near(r.dt, 0.05f));
+}
+
+static void riding_keeps_the_jobs_own_dt() {
+    // Arrange: a ride frame at normal time
+    const float job = 0.05f;
+
+    // Act
+    const ClothDt r = cloth_dt(job, 1.0f);
+
+    // Assert
+    CHECK(r.v == ClothVerdict::game);
+    CHECK(r.dt == 0.05f);
+}
+
+static void an_unusable_scale_or_dt_keeps_the_jobs_own_dt() {
+    // Arrange
+    const float bad_scales[] = {NAN, INFINITY, 0.0f, -0.01f, 1.0f, 2.0f};
+    const float bad_dts[] = {0.0f, -0.0005f, INFINITY};
+
+    for (float s : bad_scales) {
+        // Act
+        const ClothDt r = cloth_dt(0.0005f, s);
+        // Assert
+        CHECK(r.v == ClothVerdict::game && r.dt == 0.0005f);
+    }
+    for (float d : bad_dts) {
+        // Act
+        const ClothDt r = cloth_dt(d, kFrozenScale);
+        // Assert
+        CHECK(r.v == ClothVerdict::game && r.dt == d);
+    }
+    CHECK(std::isnan(cloth_dt(NAN, kFrozenScale).dt));  // given back unchanged: the caller writes nothing
+}
+
+static void the_games_clip_is_kept_and_nothing_is_added() {
+    // Arrange: a 200 ms hitch, clipped by the frame timer before the scale
+    const float job = std::min(0.2f, kGameMaxStep) * kFrozenScale;
+
+    // Act
+    const ClothDt r = cloth_dt(job, kFrozenScale);
+
+    // Assert
+    CHECK(r.v == ClothVerdict::fed);
+    CHECK(near(r.dt, kGameMaxStep));
+}
+
+static void a_frame_timed_before_the_freeze_is_refused() {
+    // Arrange: the engage frame: the timer ran at scale 1 (16.7 ms), the freeze's scale is published afterwards
+    const float job = 1.0f / 60.0f;
+
+    // Act
+    const ClothDt r = cloth_dt(job, kFrozenScale);
+
+    // Assert: 1.67 s would be far past the game's clip: the job keeps its own dt
+    CHECK(r.v == ClothVerdict::refused);
+    CHECK(r.dt == job);
+}
+
+static void the_fed_dt_is_the_wall_frame_at_any_frame_rate() {
+    // Arrange: wall frames from 1/15 s to 1/240 s
+    for (float wall = kGameMaxStep; wall >= 1.0f / 240.0f; wall *= 0.9f) {
+        // Act
+        const ClothDt r = cloth_dt(wall * kFrozenScale, kFrozenScale);
+        // Assert
+        CHECK(r.v == ClothVerdict::fed);
+        CHECK(near(r.dt, wall));
+    }
+}
+
+static void a_fed_dt_fed_again_is_refused() {
+    // Arrange: wall frames from 1/240 s to 1/15 s, fed once
+    for (float wall = 1.0f / 240.0f; wall <= kGameMaxStep; wall *= 1.1f) {
+        const ClothDt once = cloth_dt(wall * kFrozenScale, kFrozenScale);
+        // Act: a second correction of an already corrected dt
+        const ClothDt twice = cloth_dt(once.dt, kFrozenScale);
+        // Assert: never divided twice
+        CHECK(once.v == ClothVerdict::fed);
+        CHECK(twice.v == ClothVerdict::refused);
+        CHECK(twice.dt == once.dt);
+    }
+}
+
+static void the_games_clip_is_fed_and_just_past_it_is_refused() {
+    // Arrange
+    const float at = kGameMaxStep * kFrozenScale, past = kGameMaxStep * 1.001f * kFrozenScale;
+
+    // Act
+    const ClothDt a = cloth_dt(at, kFrozenScale), p = cloth_dt(past, kFrozenScale);
+
+    // Assert
+    CHECK(a.v == ClothVerdict::fed);
+    CHECK(near(a.dt, kGameMaxStep));
+    CHECK(p.v == ClothVerdict::refused);
+    CHECK(p.dt == past);
+}
+
 int main() {
+    the_cloth_job_scale_is_the_freezes_unless_set_time_scale_was_refused();
+    the_frozen_cloth_job_gets_the_rides_dt();
+    riding_keeps_the_jobs_own_dt();
+    an_unusable_scale_or_dt_keeps_the_jobs_own_dt();
+    the_games_clip_is_kept_and_nothing_is_added();
+    a_frame_timed_before_the_freeze_is_refused();
+    the_fed_dt_is_the_wall_frame_at_any_frame_rate();
+    a_fed_dt_fed_again_is_refused();
+    the_games_clip_is_fed_and_just_past_it_is_refused();
     judges_each_exclusion();
     plans_nearest_first_once_each_within_the_cap();
     gives_vehicles_their_velocity_back_and_peds_none();

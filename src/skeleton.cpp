@@ -9,6 +9,8 @@
 //   0x05026220  bone matrix (GET_PED_BONE_COORDS); 0x04DA5AE0 bone from bind (slot -1); 0x04DA4E20 object from local
 #include "skeleton.hpp"
 
+#include "world_freeze_core.hpp"  // wfreeze::cloth_dt: the player's cloth job dt while the replay freeze holds the world
+
 #ifndef WIN32_LEAN_AND_MEAN
 #  define WIN32_LEAN_AND_MEAN
 #endif
@@ -21,6 +23,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
@@ -2408,6 +2411,14 @@ struct SimHook {
     std::atomic<uintptr_t> bad_value{0};
     std::atomic<int64_t> dt_min{INT64_MAX}, dt_max{INT64_MIN};
     char fault[200] = {};
+    // replay cloth dt (sim_cloth_dt): the time scale the replay freeze holds (1.0 = none, sim_time_scale);
+    // the player's job dt (rec+0x48) as the game set it and as fed, per interval, as f32 bits (positive floats order
+    // as their bits); the latest job dt seen live (scale 1) and frozen; refused: the first one (sticky, for one log line)
+    std::atomic<float> time_scale{1.0f};
+    alignas(64) std::atomic<uint32_t> job_lo{UINT32_MAX}, job_hi{0}, live_bits{0}, frozen_bits{0}, fed_lo{UINT32_MAX},
+        fed_hi{0};
+    std::atomic<uint64_t> fed{0}, refused{0};
+    std::atomic<uint64_t> refused_first{0};  // job dt bits << 32 | scale bits, 0 = none
 } g_sim;
 #pragma warning(pop)
 
@@ -2564,12 +2575,72 @@ bool sim_read_rec(uintptr_t rec, uintptr_t& F, uintptr_t& fd, uintptr_t& dir, ui
     return true;
 }
 
+void sim_minmax_bits(std::atomic<uint32_t>& lo, std::atomic<uint32_t>& hi, uint32_t b) noexcept {
+    uint32_t m = lo.load(std::memory_order_relaxed);
+    while (b < m && !lo.compare_exchange_weak(m, b, std::memory_order_relaxed)) {
+    }
+    m = hi.load(std::memory_order_relaxed);
+    while (b > m && !hi.compare_exchange_weak(m, b, std::memory_order_relaxed)) {
+    }
+}
+
+// Replay cloth dt. The job's dt (rec+0x48, read by the body at 0x048B0601, after this detour) is the frame timer's
+// min(real, 1/15) * the applied time scale; the solver divides the ped's per-frame motion by it. While the replay
+// freeze holds the world at 1 % the ped still moves a whole presented frame per frame, so hair and shirt would see
+// 100x the ride's velocities (and the 5000 jump test would trip every frame). While the freeze is engaged
+// (g_sim.time_scale < 1) the player's jobs get job_dt / scale (wfreeze::cloth_dt): the dt the same frame gets in a
+// ride. Only the record is written: the body's 0.001 dt gate (0x048B06DB) reads +0x50 of the component at type index
+// [image+0x9FEE6B8], which is not the secmo component that builds the job, so the gate is the same in a ride and a
+// replay and is left alone.
+// Mid-step changes: the scale is loaded once per job and the job's dt is read and written in this detour, before the
+// body runs. A freeze that engages after this frame's timer ran leaves an unscaled job dt: job_dt / scale is then far
+// past the game's 1/15 clip and the job keeps its own dt (refused). A release publishes 1.0: the frame in flight keeps
+// the game's dt. Faults and refusals write nothing.
+// Runs only inside the cloth job detour, so only while garm_sim_hook is on (and the hook is installed, riding, not
+// switched off after faults): without it the replay's cloth keeps the scaled dt; wfreeze::engage logs that once.
+void sim_cloth_dt(uintptr_t rec) noexcept {
+    const float scale = g_sim.time_scale.load(std::memory_order_relaxed);
+    float job = 0.0f;
+    __try {
+        std::memcpy(&job, reinterpret_cast<const void*>(rec + 0x48), 4);
+    } __except (sim_filter(GetExceptionInformation())) {
+        sim_fault();
+        return;
+    }
+    if (!std::isfinite(job) || job < 0.0f) {
+        sim_bad("job+0x48 (dt)", std::bit_cast<uint32_t>(job));
+        return;
+    }
+    if (job == 0.0f) return;  // a zero step (nothing to correct): not a bad field
+    const uint32_t jb = std::bit_cast<uint32_t>(job);
+    sim_minmax_bits(g_sim.job_lo, g_sim.job_hi, jb);
+    (scale < 1.0f ? g_sim.frozen_bits : g_sim.live_bits).store(jb, std::memory_order_relaxed);
+    const wfreeze::ClothDt r = wfreeze::cloth_dt(job, scale);
+    if (r.v == wfreeze::ClothVerdict::refused) {
+        g_sim.refused.fetch_add(1, std::memory_order_relaxed);
+        uint64_t none = 0;
+        g_sim.refused_first.compare_exchange_strong(none, uint64_t(jb) << 32 | std::bit_cast<uint32_t>(scale),
+                                                    std::memory_order_relaxed);
+        return;
+    }
+    if (r.v != wfreeze::ClothVerdict::fed) return;
+    __try {
+        std::memcpy(reinterpret_cast<void*>(rec + 0x48), &r.dt, 4);
+    } __except (sim_filter(GetExceptionInformation())) {
+        sim_fault();
+        return;
+    }
+    g_sim.fed.fetch_add(1, std::memory_order_relaxed);
+    sim_minmax_bits(g_sim.fed_lo, g_sim.fed_hi, std::bit_cast<uint32_t>(r.dt));
+}
+
 // the player's part of the detour; false = a fault (this job is skipped by the hook; the game's job still runs)
 bool sim_player(uintptr_t rec) noexcept {
     uintptr_t F = 0, fd = 0, dir = 0, Sd = 0;
     if (!sim_read_rec(rec, F, fd, dir, Sd)) return false;
     const uintptr_t S = g_h.skel.load(std::memory_order_relaxed);
     if (!Sd || !S || Sd != S) return true;
+    sim_cloth_dt(rec);
     tl_sim_path = 3;
     g_sim.player.fetch_add(1, std::memory_order_relaxed);
     g_sim.player_dir.store(dir, std::memory_order_relaxed);
@@ -2727,6 +2798,26 @@ void sim_stats(SimStats& o) {
     o.dt_min_us = mn == INT64_MAX ? -1.0 : static_cast<double>(mn) * 1e6 / static_cast<double>(fq.QuadPart);
     o.dt_max_us = mx == INT64_MIN ? -1.0 : static_cast<double>(mx) * 1e6 / static_cast<double>(fq.QuadPart);
     o.fault = g_sim.fault[0] ? g_sim.fault : nullptr;
+    o.time_scale = g_sim.time_scale.load(std::memory_order_relaxed);
+    const uint32_t jl = g_sim.job_lo.exchange(UINT32_MAX), jh = g_sim.job_hi.exchange(0);
+    o.job_dt_min = jl == UINT32_MAX ? -1.0f : std::bit_cast<float>(jl);
+    o.job_dt_max = jh == 0 ? -1.0f : std::bit_cast<float>(jh);
+    o.live_dt = std::bit_cast<float>(g_sim.live_bits.load(std::memory_order_relaxed));
+    o.frozen_dt = std::bit_cast<float>(g_sim.frozen_bits.load(std::memory_order_relaxed));
+    const uint32_t fl = g_sim.fed_lo.exchange(UINT32_MAX), fh = g_sim.fed_hi.exchange(0);
+    o.fed_dt_min = fl == UINT32_MAX ? -1.0f : std::bit_cast<float>(fl);
+    o.fed_dt_max = fh == 0 ? -1.0f : std::bit_cast<float>(fh);
+    o.fed = g_sim.fed.exchange(0);
+    o.refused = g_sim.refused.exchange(0);
+    const uint64_t rf = g_sim.refused_first.load(std::memory_order_relaxed);
+    o.refused_job = rf ? std::bit_cast<float>(uint32_t(rf >> 32)) : 0.0f;
+    o.refused_scale = rf ? std::bit_cast<float>(uint32_t(rf)) : 0.0f;
 }
+
+bool sim_running() noexcept {
+    return g_sim.installed && g_sim.on.load(std::memory_order_relaxed) && !g_sim.off.load(std::memory_order_relaxed);
+}
+
+void sim_time_scale(float s) noexcept { g_sim.time_scale.store(s, std::memory_order_relaxed); }
 
 }  // namespace skel

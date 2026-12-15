@@ -14,6 +14,7 @@
 #include "world_freeze.hpp"
 
 #include "perf.hpp"
+#include "skeleton.hpp"       // skel::sim_time_scale: the cloth job's dt follows the freeze's time scale
 #include "world_dynamic.hpp"  // dynamic::nearby (the game's nearby lists), dynamic::keep_claimed
 #include "world_freeze_core.hpp"
 
@@ -316,6 +317,7 @@ void recover() {
     if (!std::isfinite(now)) return later("_GET_SCRIPT_TIME_SCALE does not answer");
     if (!have) {
         g_recovered = true;
+        if (!g_book.engaged) skel::sim_time_scale(1.0f);  // no freeze of ours runs after a load
         if (!g_recovery_file.empty()) DeleteFileW(g_recovery_file.c_str());  // empty or unreadable
         if (left_frozen(now)) {
             set_scale(1.0f);
@@ -340,6 +342,7 @@ void recover() {
         ++let_go;
     }
     if (left_frozen(now)) set_scale(r.scale);
+    if (!g_book.engaged) skel::sim_time_scale(1.0f);
     g_recovered = true;
     DeleteFileW(g_recovery_file.c_str());  // only now: its natives ran
     FLOGW("recovery (after %d ticks): a replay freeze was left behind (the plugin faulted or was unloaded mid-replay): "
@@ -376,6 +379,14 @@ void engage(const vise::NativeHandle& player, const char* why) {
     g_since = GetTickCount64();
     set_scale(kFrozenScale);
     const float now = read_scale();
+    // the cloth job's dt from now on (this frame's was timed before the SET_TIME_SCALE: skel refuses that one)
+    skel::sim_time_scale(cloth_scale(now));
+    static bool told_off = false;
+    if (!told_off && !skel::sim_running()) {
+        told_off = true;
+        FLOGW("the cloth job hook is not running (garm_sim_hook off, not installed, or switched off after faults): "
+              "clothes and hair step with the slowed time scale during this replay (logged once)");
+    }
     char skipped[320] = {};
     size_t n = 0;
     for (size_t i = 1; i < static_cast<size_t>(Verdict::count); ++i)
@@ -417,6 +428,7 @@ void release(const char* why) {
     const float scale = g_book.scale_before;
     const Clock clock = g_book.clock;
     const std::vector<Held> held = g_book.release();
+    skel::sim_time_scale(1.0f);  // the cloth job's own dt again
     uint32_t back = 0, gone = 0, vel = 0;
     for (const Held& h : held) {
         const vise::NativeHandle e{h.lo, h.hi};
@@ -450,6 +462,7 @@ void release(const char* why) {
 }
 
 void on_unload() {
+    skel::sim_time_scale(1.0f);
     if (g_book.engaged)
         FLOGW("unload during a replay: natives can't run here, so the world stays slowed (time scale %.2f) and %zu "
               "entities frozen until the plugin loads again in this game session: its first tick reads the recovery "
