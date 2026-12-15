@@ -10,7 +10,9 @@
 //   PED::IS_PED_RAGDOLL 0xA7E3A4AAB81B1688, PED::IS_PED_DEAD_OR_DYING 0x7736AFC7CCE82124 (h, b),
 //   ENTITY::GET_ENTITY_VELOCITY 0x27306B56B7FA2D4E (h, -1), ENTITY::SET_ENTITY_VELOCITY 0x91692E90E3664484
 //   [game: reactions.cpp]; ENTITY::GET_ENTITY_MODEL 0x6DEF2C9A2589560C [game]; PLAYER::GET_PLAYERS_LAST_VEHICLE
-//   0xF4F4E615D069188D (-> h) [vise-doc natives-verified]; the nearby lists through dynamic::nearby [game].
+//   0xF4F4E615D069188D (-> h) [vise-doc natives-verified]; the nearby lists through dynamic::nearby [game]; recovery
+//   puts poses back with SET_ENTITY_COORDS_NO_OFFSET 0x53E25C7ADC65CCAE (no overlap clear) and SET_ENTITY_ROTATION
+//   0x0121BBE16337CEB2 (order 2, false) as world_replay.cpp.
 #include "world_freeze.hpp"
 
 #include "perf.hpp"
@@ -54,6 +56,8 @@ constexpr uint64_t GET_ENTITY_VELOCITY = 0x27306B56B7FA2D4Eull;
 constexpr uint64_t SET_ENTITY_VELOCITY = 0x91692E90E3664484ull;
 constexpr uint64_t GET_ENTITY_MODEL = 0x6DEF2C9A2589560Cull;
 constexpr uint64_t GET_PLAYERS_LAST_VEHICLE = 0xF4F4E615D069188Dull;
+constexpr uint64_t SET_ENTITY_COORDS_NO_OFFSET = 0x53E25C7ADC65CCAEull;
+constexpr uint64_t SET_ENTITY_ROTATION = 0x0121BBE16337CEB2ull;
 }  // namespace nh
 
 const vise_host_api_v1* g_host = nullptr;
@@ -171,6 +175,23 @@ Clock read_clock() {
 
 void set_clock(const Clock& k) {
     if (world().set_clock_time(k.h, k.m, k.s, false)) ++g_clock_sets;
+}
+
+void put_pose(const vise::NativeHandle& h, const float p[3], const float r[3]) {
+    vise::NativeCall c;
+    c.push_handle(h);
+    c.push_vec3({p[0], p[1], p[2]});
+    c.push_bool(false);
+    c.push_bool(false);  // never the overlap clear (it deletes cars)
+    c.push_bool(false);
+    c.push_f32(-1.0f);
+    nat(nh::SET_ENTITY_COORDS_NO_OFFSET, c, "SET_ENTITY_COORDS_NO_OFFSET");
+    vise::NativeCall q;
+    q.push_handle(h);
+    q.push_vec3({r[0], r[1], r[2]});
+    q.push_i32(2);
+    q.push_bool(false);
+    nat(nh::SET_ENTITY_ROTATION, q, "SET_ENTITY_ROTATION");
 }
 
 Facts facts_of(const vise::NativeHandle& h, uint8_t kind, const vise::NativeHandle& player, const vise::NativeHandle& own,
@@ -326,13 +347,23 @@ void recover() {
         return;
     }
     // every entity is checked before anything is changed, so a refused native leaves the file for a retry
-    std::vector<int> held_ok;
+    std::vector<int> pose_ok, held_ok;
+    for (const Back& b : r.poses) {
+        const int v = same_entity_checked({b.lo, b.hi}, b.model);
+        if (v < 0) return later("DOES_ENTITY_EXIST does not answer");
+        pose_ok.push_back(v);
+    }
     for (const Held& e : r.held) {
         const int v = same_entity_checked({e.lo, e.hi}, e.model);
         if (v < 0) return later("DOES_ENTITY_EXIST does not answer");
         held_ok.push_back(v);
     }
-    uint32_t let_go = 0, gone = 0;
+    uint32_t posed = 0, let_go = 0, gone = 0;
+    for (size_t i = 0; i < r.poses.size(); ++i) {
+        if (!pose_ok[i]) continue;
+        put_pose({r.poses[i].lo, r.poses[i].hi}, r.poses[i].p, r.poses[i].r);
+        ++posed;
+    }
     for (size_t i = 0; i < r.held.size(); ++i) {
         if (!held_ok[i]) {
             ++gone;
@@ -346,13 +377,14 @@ void recover() {
     g_recovered = true;
     DeleteFileW(g_recovery_file.c_str());  // only now: its natives ran
     FLOGW("recovery (after %d ticks): a replay freeze was left behind (the plugin faulted or was unloaded mid-replay): "
-          "%u entities let go (no velocity: they start from rest), %u gone or another model; time scale %.3f -> %.3f",
-          g_recover_tries, let_go, gone, now, left_frozen(now) ? r.scale : now);
+          "%u vehicles back at their live pose, %u entities let go (no velocity: they start from rest), %u gone or "
+          "another model; time scale %.3f -> %.3f",
+          g_recover_tries, posed, let_go, gone, now, left_frozen(now) ? r.scale : now);
 }
 
 bool engaged() { return g_book.engaged; }
 
-void engage(const vise::NativeHandle& player, const char* why) {
+void engage(const vise::NativeHandle& player, const char* why, const std::vector<Ent>& recorded) {
     if (g_book.engaged || !g_host) return;
     const int64_t t0 = perf::now();
     const vise::Vec3 at = v3(nh::GET_ENTITY_COORDS, player, true, "GET_ENTITY_COORDS");
@@ -361,9 +393,19 @@ void engage(const vise::NativeHandle& player, const char* why) {
                         (dynamic::nearby(player, false, vehs) | dynamic::nearby(player, true, peds));
     const vise::NativeHandle own = last_vehicle();
     std::vector<Facts> facts;
-    facts.reserve(vehs.size() + peds.size());
+    facts.reserve(vehs.size() + peds.size() + recorded.size());
     for (const auto& h : vehs) facts.push_back(facts_of(h, kVehicle, player, own, at));
     for (const auto& h : peds) facts.push_back(facts_of(h, kPed, player, own, at));
+    uint32_t reused = 0;
+    for (const Ent& e : recorded) {
+        Facts f = facts_of(e.h, kVehicle, player, own, at);
+        if (f.exists && e.model && f.model && f.model != e.model) {  // the handle names another entity now
+            ++reused;
+            continue;
+        }
+        f.recorded = true;
+        facts.push_back(f);
+    }
     Plan p = plan(std::move(facts), kRadius, kCap);
     uint32_t held = 0, cars = 0;
     for (const Held& h : p.hold) {
@@ -393,6 +435,9 @@ void engage(const vise::NativeHandle& player, const char* why) {
         if (p.counts[i] && n < sizeof(skipped))
             n += static_cast<size_t>(std::snprintf(skipped + n, sizeof(skipped) - n, "%s%u %s", n ? ", " : "", p.counts[i],
                                                    verdict_name(static_cast<Verdict>(i))));
+    if (reused && n < sizeof(skipped))
+        n += static_cast<size_t>(std::snprintf(skipped + n, sizeof(skipped) - n, "%s%u recorded handles naming another "
+                                               "model now", n ? ", " : "", reused));
     // g_book keeps only the entities FREEZE_ENTITY_POSITION accepted
     if (held != g_book.held.size()) {
         std::vector<Held> ok;
@@ -407,12 +452,32 @@ void engage(const vise::NativeHandle& player, const char* why) {
     g_recovery_record.held = g_book.held;
     write_file();
     FLOGI("engaged (%s): time scale %.3f -> %.3f (read back %.3f; restores %.3f), clock %02d:%02d:%02d held; %u held "
-          "still (%u vehicles, %u peds) of %zu vehicles + %zu peds listed%s; skipped: %s; %.2f ms",
+          "still (%u vehicles, %u peds) of %zu vehicles + %zu peds listed + %zu recorded vehicles%s; skipped: %s; "
+          "%.2f ms",
           why, before, kFrozenScale, now, g_book.scale_before, clock.h, clock.m, clock.s, held, cars, held - cars,
-          vehs.size(), peds.size(), listed ? "" : " (nearby lists unreadable)", n ? skipped : "none", ms_since(t0));
+          vehs.size(), peds.size(), recorded.size(), listed ? "" : " (nearby lists unreadable)", n ? skipped : "none", ms_since(t0));
     if (std::isfinite(now) && std::fabs(now - kFrozenScale) > 1e-4f)
         FLOGW("the script time scale reads %.3f after SET_TIME_SCALE(%.2f): the game's time-scale lock may be set; only "
               "the held entities stand still", now, kFrozenScale);
+}
+
+std::vector<Ent> held_vehicles() {
+    std::vector<Ent> out;
+    for (const Held& h : g_book.held)
+        if (h.kind == kVehicle) out.push_back({{h.lo, h.hi}, h.model});
+    return out;
+}
+
+void persist(const std::vector<LivePose>& posed) {
+    if (!g_book.engaged) return;
+    g_recovery_record.poses.clear();
+    for (const LivePose& lp : posed) {
+        Back b;
+        b.lo = lp.e.h.lo, b.hi = lp.e.h.hi, b.model = lp.e.model;
+        for (int i = 0; i < 3; ++i) b.p[i] = lp.p[i], b.r[i] = lp.r[i];
+        g_recovery_record.poses.push_back(b);
+    }
+    write_file();
 }
 
 void tick() {

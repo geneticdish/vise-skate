@@ -87,10 +87,27 @@ static void gives_vehicles_their_velocity_back_and_peds_none() {
     CHECK(!p.hold[2].restore_velocity);  // a ped
 }
 
+static void holds_recorded_entities_wherever_they_are() {
+    // Arrange: a recorded car 200 m away now, listed once as recorded and once from the nearby list; a recorded
+    // mission car
+    Facts rec = car(1, 200.0f), listed = car(1, 200.0f), mission = car(2, 10.0f);
+    rec.recorded = true;
+    mission.recorded = true;
+    mission.mission = true;
+
+    // Act
+    const Plan p = plan({listed, rec, mission}, kRadius, kCap);
+
+    // Assert
+    CHECK(p.hold.size() == 1 && p.hold[0].lo == 1);
+    CHECK(p.counts[static_cast<int>(Verdict::mission)] == 1);  // recorded or not: never a mission entity
+}
+
 static void never_holds_the_players_own_vehicle() {
-    // Arrange: the player's last vehicle, near
+    // Arrange: the player's last vehicle, near and recorded
     Facts own = car(1, 3.0f);
     own.own_vehicle = true;
+    own.recorded = true;
 
     // Act
     const Plan p = plan({own, car(2, 4.0f)}, kRadius, kCap);
@@ -175,6 +192,11 @@ static void the_recovery_file_round_trips() {
     Held h;
     h.lo = 0xFFFFFFFFFFFFFFF0ull, h.hi = 42, h.model = 0x1234ull, h.kind = kPed;
     r.held.push_back(h);
+    Back b;
+    b.lo = 7, b.hi = 8, b.model = 99;
+    b.p[0] = -1234.5f, b.p[1] = 678.25f, b.p[2] = 10.125f;
+    b.r[2] = 3.14159f;
+    r.poses.push_back(b);
 
     // Act
     Recovery back;
@@ -186,11 +208,14 @@ static void the_recovery_file_round_trips() {
     CHECK(back.scale == 0.5f);
     CHECK(back.held.size() == 1 && back.held[0].lo == h.lo && back.held[0].hi == 42 && back.held[0].model == 0x1234ull &&
           back.held[0].kind == kPed);
+    CHECK(back.poses.size() == 1 && back.poses[0].model == 99 && back.poses[0].p[0] == -1234.5f &&
+          back.poses[0].p[2] == 10.125f && back.poses[0].r[2] == 3.14159f);
 }
 
 static void the_recovery_file_skips_broken_lines() {
-    // Arrange: a truncated line, an unknown tag, a bad kind, then one good line and the freeze's own scale
-    const std::string text = "held 1 2\nwhat 1 2 3\nheld 1 2 3 9\nheld 5 6 7 0\nscale 0.01\n";
+    // Arrange: a truncated line, an unknown tag, a bad kind, a non-finite pose, then one good line and the freeze's
+    // own scale
+    const std::string text = "held 1 2\nwhat 1 2 3\nheld 1 2 3 9\npose 1 2 3 nan 0 0 0 0 0\nheld 5 6 7 0\nscale 0.01\n";
 
     // Act
     Recovery r, none;
@@ -200,6 +225,7 @@ static void the_recovery_file_skips_broken_lines() {
     // Assert
     CHECK(ok);
     CHECK(r.held.size() == 1 && r.held[0].lo == 5);
+    CHECK(r.poses.empty());
     CHECK(r.scale == 1.0f);  // the freeze's own value is never put back
     CHECK(!empty_ok);
 }
@@ -375,6 +401,7 @@ int main() {
     judges_each_exclusion();
     plans_nearest_first_once_each_within_the_cap();
     gives_vehicles_their_velocity_back_and_peds_none();
+    holds_recorded_entities_wherever_they_are();
     never_holds_the_players_own_vehicle();
     keeps_each_held_entitys_model();
     restores_a_usable_time_scale_else_normal_time();

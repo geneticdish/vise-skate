@@ -25,7 +25,8 @@ namespace wfreeze {
 // MISC::SET_TIME_SCALE while the world is frozen. 0.0 must never be passed (it sets the game's time-scale lock);
 // VISE's SDK clamps to [0.01, 1.0] (World::kMinSafeTimeScale).
 inline constexpr float kFrozenScale = 0.01f;
-// Nearby vehicles / peds held still (GET_PED_NEARBY_* lists hold 32 each and reach about 50-66 m), nearest first.
+// Nearby vehicles / peds held still (GET_PED_NEARBY_* lists hold 32 each and reach about 50-66 m), plus the vehicles
+// the world replay recorded (wherever they are now), nearest first.
 inline constexpr float kRadius = 80.0f;
 inline constexpr std::size_t kCap = 96;
 
@@ -37,7 +38,7 @@ struct Facts {
     uint8_t kind = kVehicle;
     bool exists = true;
     bool player = false;      // the player's own ped
-    bool own_vehicle = false; // the player's last vehicle (GET_PLAYERS_LAST_VEHICLE): never held
+    bool own_vehicle = false; // the player's last vehicle (GET_PLAYERS_LAST_VEHICLE): never held, never posed
     uint64_t model = 0;       // GET_ENTITY_MODEL: the release / recovery let go only the same entity
     bool frozen = false;      // IS_ENTITY_FROZEN: somebody else holds it (the mod's board / ramps, a script)
     bool mission = false;     // IS_ENTITY_A_MISSION_ENTITY
@@ -46,6 +47,7 @@ struct Facts {
     bool ragdoll = false;     // a ragdolling ped: left to the time scale (a frozen ragdoll can stay stuck)
     bool dead = false;
     float dist = 0.0f;        // metres from the skater
+    bool recorded = false;    // in the world replay's recording: held wherever it is now (it will be posed)
     float vel[3] = {0, 0, 0}; // GET_ENTITY_VELOCITY (root)
 };
 
@@ -71,7 +73,7 @@ inline Verdict judge(const Facts& f, float radius) {
         if (f.dead) return Verdict::dead;
         if (f.ragdoll) return Verdict::ragdoll;
     }
-    if (!std::isfinite(f.dist) || f.dist > radius) return Verdict::distant;
+    if (!f.recorded && (!std::isfinite(f.dist) || f.dist > radius)) return Verdict::distant;
     return Verdict::hold;
 }
 
@@ -96,9 +98,14 @@ inline Plan plan(std::vector<Facts> facts, float radius, std::size_t cap) {
         const float da = std::isfinite(a.dist) ? a.dist : INFINITY, db = std::isfinite(b.dist) ? b.dist : INFINITY;
         return da < db;
     });
+    // a handle listed twice (nearby and recorded) counts once, as recorded
+    std::set<std::pair<uint64_t, uint64_t>> rec;
+    for (const Facts& f : facts)
+        if (f.recorded) rec.insert({f.lo, f.hi});
     std::set<std::pair<uint64_t, uint64_t>> seen;
-    for (const Facts& f : facts) {
+    for (Facts f : facts) {
         if (!seen.insert({f.lo, f.hi}).second) continue;
+        f.recorded = f.recorded || rec.count({f.lo, f.hi}) != 0;
         Verdict v = judge(f, radius);
         if (v == Verdict::hold && p.hold.size() >= cap) v = Verdict::cap;
         ++p.counts[static_cast<std::size_t>(v)];
@@ -145,11 +152,18 @@ inline bool left_frozen(float read) { return std::isfinite(read) && std::fabs(re
 //   pid <n> <creation time>                        the game process that wrote it
 //   scale <f>                                      the time scale to put back
 //   held <lo> <hi> <model> <kind>                  an entity held still (let go if it still exists with that model)
+//   pose <lo> <hi> <model> <x y z> <rx ry rz>      a vehicle the world replay posed: its live pose to put back first
+struct Back {
+    uint64_t lo = 0, hi = 0, model = 0;
+    float p[3] = {0, 0, 0};
+    float r[3] = {0, 0, 0};
+};
 struct Recovery {
     uint32_t pid = 0;
     uint64_t created = 0;  // the process's creation time (FILETIME as one number)
     float scale = 1.0f;
     std::vector<Held> held;
+    std::vector<Back> poses;
 };
 
 inline std::string to_text(const Recovery& r) {
@@ -162,6 +176,14 @@ inline std::string to_text(const Recovery& r) {
         std::snprintf(line, sizeof(line), "held %llu %llu %llu %u\n", static_cast<unsigned long long>(h.lo),
                       static_cast<unsigned long long>(h.hi), static_cast<unsigned long long>(h.model),
                       static_cast<unsigned>(h.kind));
+        out += line;
+    }
+    for (const Back& b : r.poses) {
+        std::snprintf(line, sizeof(line), "pose %llu %llu %llu %.9g %.9g %.9g %.9g %.9g %.9g\n",
+                      static_cast<unsigned long long>(b.lo), static_cast<unsigned long long>(b.hi),
+                      static_cast<unsigned long long>(b.model), static_cast<double>(b.p[0]), static_cast<double>(b.p[1]),
+                      static_cast<double>(b.p[2]), static_cast<double>(b.r[0]), static_cast<double>(b.r[1]),
+                      static_cast<double>(b.r[2]));
         out += line;
     }
     return out;
@@ -190,6 +212,13 @@ inline bool from_text(const std::string& text, Recovery& out) {
             if (ls >> h.lo >> h.hi >> h.model >> kind && kind <= kPed) {
                 h.kind = static_cast<uint8_t>(kind);
                 out.held.push_back(h);
+                any = true;
+            }
+        } else if (tag == "pose") {
+            Back b;
+            if (ls >> b.lo >> b.hi >> b.model >> b.p[0] >> b.p[1] >> b.p[2] >> b.r[0] >> b.r[1] >> b.r[2] &&
+                std::isfinite(b.p[0] + b.p[1] + b.p[2] + b.r[0] + b.r[1] + b.r[2])) {
+                out.poses.push_back(b);
                 any = true;
             }
         }

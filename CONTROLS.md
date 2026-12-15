@@ -205,10 +205,11 @@ once and remembered.
 
 Press **View** (PlayStation **Create / Share**) or **F6** while riding to review up to 15 seconds.
 Use **LT / RT** to scrub backward or forward, release to pause, and tap **LB / RB** to step frames.
-Playback supports 1×, 0.5× and 0.25× with matching Skate audio. The world stops while the replay plays:
-traffic, people, props and the clock stand still, but your clothes and hair move as they did on the ride. When you
-leave, everything carries on where it was. Your own car is left alone. If you start the replay while you skitch,
-the world keeps running.
+Playback supports 1×, 0.5× and 0.25× with matching Skate audio. The world stops while the replay plays: people,
+props and the clock stand still, and the cars that were around you replay how they drove. Your clothes and hair move
+as they did on the ride. When you leave, everything carries on where it was. People and props don't replay; they
+wait where they were when you started the replay. Your own car is left alone: it neither stops nor replays. If you
+start the replay while you skitch, the world keeps running.
 
 Choose the recorded camera, free camera, tripod or keyframed path. Press **R3** or **Tab** for
 keyframe editing and use the D-pad prompts to manage up to 32 keys. Finish editing before

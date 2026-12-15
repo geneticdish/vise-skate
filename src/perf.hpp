@@ -31,6 +31,7 @@ enum Sub : int {
     kView,       // collision debug view (projection)
     kBake,
     kMenu,       // menu / chords / ui
+    kReplay,     // world replay: the traffic recorder (riding) and posing the recorded vehicles (replay)
     kCount
 };
 

@@ -69,6 +69,7 @@ struct Frame {
     std::vector<uint32_t> slots;
 };
 constexpr int capacity=900;
+constexpr float kept_seconds=15.f;
 inline Frame buffer[capacity];
 inline int next=0,count=0,index=0;
 inline float clock_s=0,cursor=0,rate=1;
@@ -105,7 +106,7 @@ inline void record(const SvOutput& o,float heading,float dt){
     f.out=o; f.heading=heading; f.time=clock_s; f.bones.clear(); f.slots.clear();
     next=(next+1)%capacity;
     if(count<capacity) ++count;
-    while(count>1 && clock_s-buffer[first()].time>15.f) --count;
+    while(count>1 && clock_s-buffer[first()].time>kept_seconds) --count;
 }
 inline void seek(float t){
     cursor=std::clamp(t,buffer[first()].time,buffer[last()].time);

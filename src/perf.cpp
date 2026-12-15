@@ -18,7 +18,8 @@ namespace perf {
 namespace {
 
 constexpr const char* kNames[kCount] = {"step", "sample", "walls", "fine",  "rails", "dynamic", "push", "pose",
-                                        "board", "audio", "legend", "suppress", "view", "bake", "menu/ui"};
+                                        "board", "audio", "legend", "suppress", "view", "bake", "menu/ui",
+                                        "replay"};
 
 struct Acc {
     int64_t sum = 0, max = 0;

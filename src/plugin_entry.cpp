@@ -112,6 +112,7 @@
 #include "test_bridge_core.hpp"
 #include "stats.hpp"          // 2026-12-11 live stats: one record a second for tools/debug-view
 #include "world_freeze.hpp"   // the world stops while a replay plays
+#include "world_replay.hpp"   // the nearby traffic replays with the skater
 
 #include <algorithm>
 #include <atomic>
@@ -2118,6 +2119,9 @@ bool g_goto_teleported = false;  // 2026-12-09: set when the marker return lands
 // whatever ends it: replay_world_tick sees the replay over on the next tick, stop_skating ends it at once. It stays
 // stopped while GTA's pause menu or photo mode has the replay (handed_off): the replay goes on from the same moment.
 // A replay started while skitching leaves the world running (the car the skater holds keeps its own motion).
+// The recorded traffic is held by the freeze and posed by the world replay; at the end every posed vehicle gets its
+// live pose back before the freeze lets it go.
+constexpr float kSkateTick = 1.0f / 60.0f;  // s; SvOutput::tick spacing, as rideclip records it
 bool g_replay_world_started = false;
 bool skitching() { return g->life_have && g->life.skate_state == 104; }  // PhysicalStateId Skitching
 void replay_world_start(const vise::NativeHandle& ped) {
@@ -2125,12 +2129,27 @@ void replay_world_start(const vise::NativeHandle& ped) {
     g_replay_world_started = true;
     if (skitching()) {
         LOGI("replay: started while skitching: the world keeps running");
+        wreplay::clear();  // the traffic moves while the Skate ticks stand: no recording may span this replay
         return;
     }
-    wfreeze::engage(ped, "replay");
+    std::vector<wfreeze::Ent> rec;
+    for (const wreplay::Recorded& r : wreplay::recorded()) rec.push_back({r.h, r.model});
+    wfreeze::engage(ped, "replay", rec);
+    std::vector<wreplay::Recorded> held;
+    for (const wfreeze::Ent& e : wfreeze::held_vehicles()) held.push_back({e.h, e.model});
+    wreplay::begin(held, rideclip::buffer[rideclip::last()].out.tick, rideclip::buffer[rideclip::first()].out.tick);
+    std::vector<wfreeze::LivePose> live;  // the recovery file keeps them in case the plugin goes away mid-replay
+    for (const wreplay::Live& l : wreplay::live_poses()) {
+        wfreeze::LivePose x;
+        x.e = {l.h, l.model};
+        for (int i = 0; i < 3; ++i) x.p[i] = l.pose.p[i], x.r[i] = l.pose.r[i];
+        live.push_back(x);
+    }
+    wfreeze::persist(live);
 }
 void replay_world_end(const char* why) {
     g_replay_world_started = false;
+    wreplay::end(why);
     wfreeze::release(why);
 }
 void replay_world_tick() {
@@ -3264,12 +3283,29 @@ void skate_tick(const SvPad& pad, float dt) {
         replay_world_start(ped);
         pacing(g->last_wall_dt,rideclip::paused?3:rideclip::rate==.25f?2:1);
         rideclip::sample(rideclip::index,rideclip::cursor);
+        wreplay::pose(wreplay::tick_between(rideclip::buffer[rideclip::from].out.tick,
+                                            rideclip::buffer[rideclip::to].out.tick,rideclip::weight),kSkateTick);
         const auto& frame=rideclip::display;
         g->out=frame.out;
         auto pos=g->out.skater_position;
         place_ped(ped,{pos.x,pos.y,pos.z+g->cfg.ped_z_offset});
         set_heading(ped,frame.heading);
         cam_update(g->out);
+        return;
+    }
+    // A replay that ended this tick: the cars go back to their live pose and this tick's body push carries it before
+    // the runtime steps again. The ped and the camera go to the runtime's pose now, with the body the pose pass puts
+    // there.
+    if(g_replay_world_started && !rideclip::playing){
+        replay_world_end("replay over");
+        SvOutput o;
+        if(rt_output(o,rideclip::smoothing.load())){
+            g->out=o;
+            const auto at=o.skater_position;
+            place_ped(ped,{at.x,at.y,at.z+g->cfg.ped_z_offset});
+            set_heading(ped,wrap_pi((o.skater_heading_degrees+180.0f)*kDegToRad));
+            cam_update(o);
+        }
         return;
     }
     SvInput in{};
@@ -3376,6 +3412,8 @@ void skate_tick(const SvPad& pad, float dt) {
         const float hdg = wrap_pi(base + gun::face_aim(base, dt));
         pacing(g->last_wall_dt,0);
         rideclip::live(o,hdg,dt);
+        if(rideclip::count==1) wreplay::clear();
+        wreplay::record(ped,o.tick,rideclip::buffer[rideclip::first()].out.tick,{p.x,p.y,p.z});
         static uint64_t start_ms=0,first_tick=0,prior_tick=0;
         static unsigned samples=0,duplicate=0;
         if(!start_ms || o.tick<prior_tick || rideclip::count==1 || now-start_ms>5500){
@@ -5965,6 +6003,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
         aimmark::init(host, p->ini_path);  // 2026-12-09 dynobj: aim cursor + mark as solid
         react::init(host, p->ini_path);    // 2026-12-09 reactions, logs its config
         wfreeze::init(host, skate_dir());  // replay world freeze, its recovery file (no natives here)
+        wreplay::init(host);               // replay: the nearby traffic (no natives here)
         bail::init(p->ini_path);           // 2026-12-09 bail handoff, logs its config
         marker::init(host, p->ini_path);      // 0.5.0
         skate_ui::init(host, p->ini_path);    // 0.5.0
